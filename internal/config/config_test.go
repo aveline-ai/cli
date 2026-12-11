@@ -82,12 +82,21 @@ func TestResolveNoAddress(t *testing.T) {
 	assert.Equal(t, SourceNone, src)
 }
 
-func TestResolveLegacyLogin(t *testing.T) {
-	// A login saved before addresses were required: token, no api_url.
+func TestResolveTokenWithoutAddressHasNoDefault(t *testing.T) {
+	// A login saved by an older CLI: a token but no api_url. No fallback.
 	t.Setenv("AVELINE_API_URL", "")
 	url, src := Config{Token: "avl_x"}.Resolve("")
-	assert.Equal(t, LegacyAPIURL, url)
-	assert.Equal(t, SourceLegacy, src)
+	assert.Equal(t, "", url)
+	assert.Equal(t, SourceNone, src)
+}
+
+func TestValidateURL(t *testing.T) {
+	for _, ok := range []string{"https://wiki.example.com", "https://wiki.example.com:8443", "http://localhost:4000", "http://127.0.0.1:4790", "http://[::1]:4000"} {
+		assert.Equal(t, "", ValidateURL(ok), ok)
+	}
+	for _, bad := range []string{"http://wiki.example.com", "ftp://wiki.example.com", "https://", "https://wiki.example.com/w/team", "https://u:p@wiki.example.com", "https://wiki.example.com?x=1", "not a url at all"} {
+		assert.NotEqual(t, "", ValidateURL(bad), bad)
+	}
 }
 
 func TestNormalizeURL(t *testing.T) {

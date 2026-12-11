@@ -13,12 +13,13 @@ Discover the full set with `aveline --help`; learn any verb with
 ## The address
 
 Every Aveline is its own instance; the CLI has no built-in address. If a
-verb fails with "no Aveline address configured", or stderr says the CLI
-is using the old default address, ask the person to run
-`aveline login --api-url <their instance>` themselves (the workspace's
-setup prompt names it). `aveline whoami` and `aveline --version` show
-which address is in use. A warning goes to stderr only; stdout stays the
-JSON envelope.
+verb fails with `error.code` `no_api_url` (exit 3), the message names the
+fix: ask the person to run `aveline login --api-url https://<their
+instance>` themselves (the workspace's setup prompt names the address).
+It keeps an already-saved key, checks the address and the key, and prints
+who they are. `--api-url` or `$AVELINE_API_URL` override the saved address
+for one call. `aveline whoami` and `aveline --version` show which address
+is in use.
 
 Common chains:
 

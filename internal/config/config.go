@@ -14,6 +14,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,13 +22,10 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-// LegacyAPIURL is the address older versions of this CLI used when none
-// was saved. It is no longer a default: it is used only for a config that
-// has a token but no api_url (an existing login from before addresses were
-// required), with a warning, while that address still forwards.
-//
-// A variable only so tests can point it at a local server.
-var LegacyAPIURL = "https://app.aveline.ai"
+// OldDefaultAPIURL is the address CLIs before v0.22 used when none was
+// saved. It is never used now; it is only named in the message that tells
+// an old login to save its instance's address.
+const OldDefaultAPIURL = "https://app.aveline.ai"
 
 // Source says where the effective API URL came from.
 type Source string
@@ -36,7 +34,6 @@ const (
 	SourceFlag   Source = "flag"
 	SourceEnv    Source = "env"
 	SourceConfig Source = "config"
-	SourceLegacy Source = "old default"
 	SourceNone   Source = "not set"
 )
 
@@ -104,10 +101,8 @@ func Save(c Config) error {
 }
 
 // Resolve produces the effective API URL and where it came from, given
-// precedence: flag > AVELINE_API_URL > config. A config with a token but
-// no api_url (a login from before addresses were required) gets
-// LegacyAPIURL with SourceLegacy; anything else without an address gets
-// "" and SourceNone.
+// precedence: flag > AVELINE_API_URL > config. There is no built-in
+// default: without an address it returns "" and SourceNone.
 func (c Config) Resolve(flagAPIURL string) (string, Source) {
 	if flagAPIURL != "" {
 		return NormalizeURL(flagAPIURL), SourceFlag
@@ -118,10 +113,32 @@ func (c Config) Resolve(flagAPIURL string) (string, Source) {
 	if c.APIURL != "" {
 		return NormalizeURL(c.APIURL), SourceConfig
 	}
-	if c.Token != "" {
-		return LegacyAPIURL, SourceLegacy
-	}
 	return "", SourceNone
+}
+
+// ValidateURL checks an instance address's shape: https://host[:port],
+// or http:// only for localhost, 127.0.0.1 or [::1]; no path, query or
+// credentials. It returns a sentence for a person, or "" when it is fine.
+func ValidateURL(u string) string {
+	parsed, err := url.Parse(u)
+	if err != nil || parsed.Host == "" || parsed.Hostname() == "" {
+		return fmt.Sprintf("%q is not an address; expected https://your-instance.example.com", u)
+	}
+	if parsed.User != nil || (parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return fmt.Sprintf("%q should be just the instance's address, e.g. https://%s", u, parsed.Host)
+	}
+	switch parsed.Scheme {
+	case "https":
+		return ""
+	case "http":
+		switch parsed.Hostname() {
+		case "localhost", "127.0.0.1", "::1":
+			return ""
+		}
+		return fmt.Sprintf("%q uses http; use https (http is only for localhost)", u)
+	default:
+		return fmt.Sprintf("%q must start with https://", u)
+	}
 }
 
 // NormalizeURL trims spaces and trailing slashes and adds https:// to a

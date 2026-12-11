@@ -6,11 +6,10 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
-	"sync"
 	"time"
 
 	"github.com/aveline-ai/cli/internal/api"
@@ -45,6 +44,11 @@ Output is JSON by default — pass --human for pretty-print. Errors are
 written to stderr as the API's machine-readable error envelope; the
 process exit code groups them (2 = validation, 3 = auth, 4 = not
 found, 1 = network / other).
+
+FIRST, the address: every Aveline is its own instance and this CLI has
+no built-in one. ` + "`aveline login --api-url https://<your instance>`" + ` saves it
+(and keeps a saved key); --api-url / $AVELINE_API_URL override it per
+call. ` + "`aveline whoami`" + ` shows which address answered.
 
 START HERE (agents): run these before anything else —
   aveline guide             how Aveline itself works (read it on a first
@@ -186,9 +190,13 @@ publish deliberately with --visibility workspace / --bucket team.`,
 func Execute(version string) {
 	root := Root(version)
 	if err := root.Execute(); err != nil {
-		// Errors are already rendered by handle() via PrintError. The
-		// returned error here is usually a cobra usage error. Still
-		// exit non-zero.
+		// An API-style error (no address, a rejected key, a bad address)
+		// is printed as the usual JSON envelope with its exit code.
+		var apiErr *api.Error
+		if errors.As(err, &apiErr) {
+			os.Exit(output.PrintError(apiErr))
+		}
+		// Otherwise usually a cobra usage error. Still exit non-zero.
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -203,30 +211,28 @@ func loadCfg() config.Config {
 	return cfg
 }
 
-// loginHint is the command a person runs to point this CLI at their
-// instance.
-const loginHint = "aveline login --api-url <your instance>"
+// loginHint is the one command that points this CLI at an instance. It
+// keeps a saved key, so an old login only needs the address.
+const loginHint = "aveline login --api-url https://<your instance>"
 
-// stderr is where warnings go (a variable so tests can capture it).
-var stderr io.Writer = os.Stderr
+// noAddress is the error every verb returns when no address is set. It
+// is an API-style error (code no_api_url, exit 3 like other "log in
+// again" errors) so agents get the usual JSON envelope on stderr.
+func noAddress() *api.Error {
+	msg := "No Aveline address is configured. Run: " + loginHint
+	if loadCfg().Token != "" {
+		msg = "Your saved login has no Aveline address (this CLI no longer assumes " + config.OldDefaultAPIURL +
+			"). Run: " + loginHint + " (your saved API key is kept)"
+	}
+	return &api.Error{Code: "no_api_url", Message: msg, HTTPStatus: 401}
+}
 
-// legacyWarning is printed at most once per run, to stderr only, so JSON
-// on stdout stays clean.
-var legacyWarning sync.Once
-
-// resolveURL is the effective API URL for this run. A config saved before
-// addresses were required still works against the old default, with one
-// warning line; with no address at all it is an error saying how to log
-// in with one.
+// resolveURL is the effective API URL for this run, or the no_api_url
+// error.
 func resolveURL() (string, error) {
 	url, src := loadCfg().Resolve(flagAPIURL)
-	switch src {
-	case config.SourceNone:
-		return "", fmt.Errorf("no Aveline address configured — run `%s` (or pass --api-url / set $AVELINE_API_URL)", loginHint)
-	case config.SourceLegacy:
-		legacyWarning.Do(func() {
-			fmt.Fprintf(stderr, "This CLI is using the old default address %s, which is being retired. Run: %s\n", config.LegacyAPIURL, loginHint)
-		})
+	if src == config.SourceNone {
+		return "", noAddress()
 	}
 	return url, nil
 }
@@ -249,7 +255,7 @@ func resolveAPI(unauthenticated bool) (*api.Client, error) {
 	}
 	token := loadCfg().Token
 	if !unauthenticated && token == "" {
-		return nil, fmt.Errorf("not logged in — run `%s` to paste an API key", loginHint)
+		return nil, &api.Error{Code: "unauthorized", Message: "Not logged in. Run: aveline login (it asks for your API key)", HTTPStatus: 401}
 	}
 	return api.New(url, token), nil
 }

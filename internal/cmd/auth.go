@@ -19,28 +19,37 @@ func loginCmd() *cobra.Command {
 
 	c := &cobra.Command{
 		Use:   "login",
-		Short: "Save your Aveline instance's address and an API token to the config file.",
-		Long: `Persist the address of your Aveline instance and your API token so
-future verbs reach it and authenticate automatically.
+		Short: "Point the CLI at your Aveline instance and save your API key.",
+		Long: `Save the address of your Aveline instance and your API key so future
+verbs reach it and authenticate automatically.
 
 The address is required: --api-url, $AVELINE_API_URL, the address
-already saved by an earlier login, or (in a terminal) a prompt. There is
-no built-in default: every Aveline is its own instance.
+already saved, or (in a terminal) a prompt. There is no built-in
+default: every Aveline is its own instance. It must be https://, or
+http:// for localhost only.
 
-The token comes from --token, $AVELINE_TOKEN, or stdin (interactive).
-Both are stored in ~/.config/aveline/config.toml with mode 0600.
+The key comes from --token, $AVELINE_TOKEN, the key already saved, or
+(when none is saved) a prompt. So a login from an older CLI that has a
+key but no address is fixed with just:
 
-After login, run ` + "`aveline whoami`" + ` to verify, then
-` + "`aveline use-workspace <slug>`" + ` to pick a default workspace.`,
-		Example: `  aveline login --api-url https://wiki.example.com
+  aveline login --api-url https://<your instance>
+
+Before saving, login checks the address is an Aveline (its heartbeat)
+and that the key works there (whoami), then prints who you are and the
+workspaces you see. Nothing is saved if either check fails. Both are
+stored in ~/.config/aveline/config.toml with mode 0600.`,
+		Example: `  aveline login --api-url https://wiki.example.com          # keeps a saved key, or asks for one
   aveline login --api-url https://wiki.example.com --token avl_abc...
   echo $AVELINE_TOKEN | aveline login --api-url https://wiki.example.com`,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg := loadCfg()
 
-			// Address precedence: --api-url > $AVELINE_API_URL > saved > prompt.
+			// Address: --api-url > $AVELINE_API_URL > saved > prompt.
 			addr := config.NormalizeURL(apiURL)
+			if addr == "" {
+				addr = config.NormalizeURL(flagAPIURL)
+			}
 			if addr == "" {
 				addr = config.NormalizeURL(os.Getenv("AVELINE_API_URL"))
 			}
@@ -52,23 +61,47 @@ After login, run ` + "`aveline whoami`" + ` to verify, then
 				addr = config.NormalizeURL(readLine())
 			}
 			if addr == "" {
-				return fmt.Errorf("no Aveline address — run `%s`", loginHint)
+				return noAddress()
+			}
+			if problem := config.ValidateURL(addr); problem != "" {
+				return &api.Error{Code: "invalid_api_url", Message: problem + ". Run: " + loginHint, HTTPStatus: 422}
 			}
 
-			// Token precedence: flag > env > stdin
+			// Key: --token > $AVELINE_TOKEN > saved > prompt.
 			if token == "" {
-				if env := os.Getenv("AVELINE_TOKEN"); env != "" {
-					token = env
-				} else {
-					fmt.Fprint(os.Stderr, "API token: ")
-					token = readLine()
-				}
+				token = os.Getenv("AVELINE_TOKEN")
 			}
 			if token == "" {
-				return fmt.Errorf("no token provided")
+				token = cfg.Token
+			}
+			if token == "" {
+				fmt.Fprint(os.Stderr, "API token: ")
+				token = readLine()
+			}
+			if token == "" {
+				return &api.Error{Code: "validation_failed", Message: "No API key: pass --token, set $AVELINE_TOKEN, or paste it at the prompt.", HTTPStatus: 422}
 			}
 			if !strings.HasPrefix(token, "avl_") {
-				return fmt.Errorf("tokens start with 'avl_' — got %q", truncate(token, 12))
+				return &api.Error{Code: "validation_failed", Message: fmt.Sprintf("API keys start with 'avl_' — got %q", truncate(token, 12)), HTTPStatus: 422}
+			}
+
+			// Is it an Aveline, and does the key work there?
+			ctx, cancel := withTimeout()
+			defer cancel()
+			client := api.New(addr, token)
+			beat, apiErr := client.Get(ctx, "/api/heartbeat", nil)
+			var hb struct {
+				Service string `json:"service"`
+			}
+			if apiErr != nil || json.Unmarshal(beat, &hb) != nil || hb.Service != "aveline" {
+				return &api.Error{Code: "not_aveline", Message: fmt.Sprintf("%s did not answer as an Aveline instance (GET /api/heartbeat). Check the address. Run: %s", addr, loginHint)}
+			}
+			me, apiErr := client.Get(ctx, "/api/me", nil)
+			if apiErr != nil {
+				if apiErr.HTTPStatus == 401 || apiErr.HTTPStatus == 403 {
+					apiErr.Message = fmt.Sprintf("%s rejected this API key (%s). Mint one in that instance under Settings, API keys, then run: aveline login --api-url %s --token avl_...", addr, apiErr.Message, addr)
+				}
+				return apiErr
 			}
 
 			cfg.Token = token
@@ -76,18 +109,12 @@ After login, run ` + "`aveline whoami`" + ` to verify, then
 			if err := config.Save(cfg); err != nil {
 				return err
 			}
-
-			// Quick whoami to confirm + give the agent feedback.
-			ctx, cancel := withTimeout()
-			defer cancel()
-			client := api.New(addr, token)
-			raw, apiErr := client.Get(ctx, "/api/me", nil)
-			return handle(withAPIURL(raw, apiErr, addr), apiErr)
+			return handle(withAPIURL(me, nil, addr), nil)
 		},
 	}
 
-	c.Flags().StringVar(&token, "token", "", "API token (avl_...). If omitted, read from $AVELINE_TOKEN or stdin.")
-	c.Flags().StringVar(&apiURL, "api-url", "", "Your Aveline instance's address, e.g. https://wiki.example.com (saved in the config).")
+	c.Flags().StringVar(&token, "token", "", "API key (avl_...). If omitted: $AVELINE_TOKEN, the saved key, or a prompt.")
+	c.Flags().StringVar(&apiURL, "api-url", "", "Your Aveline instance's address, e.g. https://wiki.example.com (checked, then saved).")
 	return c
 }
 

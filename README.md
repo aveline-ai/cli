@@ -28,14 +28,21 @@ Grab the archive for your OS/arch from the
 [releases page](https://github.com/aveline-ai/cli/releases/latest):
 
 ```sh
-gh release download --repo aveline-ai/cli --pattern "*$(uname -s)_$(uname -m)*.tar.gz" -O - | tar xz
-sudo mv aveline /usr/local/bin/
+os=$(uname -s | tr '[:upper:]' '[:lower:]')
+arch=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
+gh release download --repo aveline-ai/cli --pattern "aveline_*_${os}_${arch}.tar.gz" -O - | tar xz aveline
+sudo mv aveline /usr/local/bin/      # or anywhere on your PATH
 ```
+
+Upgrading is the same: download the new release over the old binary.
+After upgrading from a version before v0.22, run
+`aveline login --api-url https://<your instance>` once (your saved key is
+kept).
 
 ## Quick start
 
 ```sh
-aveline login --api-url https://wiki.example.com --token avl_...   # your instance; token may come via $AVELINE_TOKEN
+aveline login --api-url https://wiki.example.com   # your instance; asks for your API key (or --token / $AVELINE_TOKEN)
 aveline whoami                                 # shows the api_url in use
 aveline list-workspaces
 aveline use-workspace stable-pod               # save default in config
@@ -63,18 +70,17 @@ workspace = "stable-pod"
 Precedence for each setting:
 
 - **API URL**: `--api-url` flag > `$AVELINE_API_URL` > config. There is no
-  built-in default: every Aveline is its own instance, so `aveline login`
-  requires its address (`--api-url`, `$AVELINE_API_URL`, the address already
-  saved, or a prompt in a terminal) and saves it. With no address at all the
-  CLI stops and says how to log in with one.
-  A config saved by an older CLI (a token but no `api_url`) keeps working
-  against the old address `https://app.aveline.ai` for now and prints one
-  line to stderr per run (stdout stays clean JSON):
-  `This CLI is using the old default address https://app.aveline.ai, which
-  is being retired. Run: aveline login --api-url <your instance>`.
-  `aveline whoami` (an `api_url` key in its JSON) and `aveline --version`
-  show which address is in use.
-- **Token**: `--token` flag (login only) > `$AVELINE_TOKEN` (login only) > config.
+  built-in default: every Aveline is its own instance. Without an address
+  every verb exits 3 with the usual error envelope on stderr, code
+  `no_api_url`, saying what to run:
+  `aveline login --api-url https://<your instance>`. That one command also
+  fixes a login saved by a CLI before v0.22 (a key but no address): it keeps
+  the saved key, checks the address is an Aveline (`/api/heartbeat`) and that
+  the key works there (`/api/me`), saves the address, and prints who you are
+  and your workspaces. The address must be `https://`, or `http://` for
+  localhost only. `aveline whoami` (an `api_url` key in its JSON) and
+  `aveline --version` show the address in use.
+- **Token**: `--token` flag (login only) > `$AVELINE_TOKEN` (login only) > config > prompt (login only, when none is saved).
 - **Workspace**: `--workspace`/`-w` flag > config.
 
 ## Output contract
