@@ -35,8 +35,8 @@ sudo mv aveline /usr/local/bin/
 ## Quick start
 
 ```sh
-aveline login --token avl_...                  # or pipe via $AVELINE_TOKEN
-aveline whoami
+aveline login --api-url https://wiki.example.com --token avl_...   # your instance; token may come via $AVELINE_TOKEN
+aveline whoami                                 # shows the api_url in use
 aveline list-workspaces
 aveline use-workspace stable-pod               # save default in config
 
@@ -55,15 +55,25 @@ aveline edit-doc deploy-guide \
 `~/.config/aveline/config.toml` (mode `0600`).
 
 ```toml
-api_url   = "https://app.aveline.ai"
+api_url   = "https://wiki.example.com"
 token     = "avl_..."
 workspace = "stable-pod"
 ```
 
 Precedence for each setting:
 
-- **API URL**: `--api-url` flag > `$AVELINE_API_URL` > config > default
-  `https://app.aveline.ai`.
+- **API URL**: `--api-url` flag > `$AVELINE_API_URL` > config. There is no
+  built-in default: every Aveline is its own instance, so `aveline login`
+  requires its address (`--api-url`, `$AVELINE_API_URL`, the address already
+  saved, or a prompt in a terminal) and saves it. With no address at all the
+  CLI stops and says how to log in with one.
+  A config saved by an older CLI (a token but no `api_url`) keeps working
+  against the old address `https://app.aveline.ai` for now and prints one
+  line to stderr per run (stdout stays clean JSON):
+  `This CLI is using the old default address https://app.aveline.ai, which
+  is being retired. Run: aveline login --api-url <your instance>`.
+  `aveline whoami` (an `api_url` key in its JSON) and `aveline --version`
+  show which address is in use.
 - **Token**: `--token` flag (login only) > `$AVELINE_TOKEN` (login only) > config.
 - **Workspace**: `--workspace`/`-w` flag > config.
 

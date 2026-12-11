@@ -10,6 +10,16 @@ All verbs are **flat** (one `aveline --help` lists every operation).
 Discover the full set with `aveline --help`; learn any verb with
 `aveline <verb> --help`.
 
+## The address
+
+Every Aveline is its own instance; the CLI has no built-in address. If a
+verb fails with "no Aveline address configured", or stderr says the CLI
+is using the old default address, ask the person to run
+`aveline login --api-url <their instance>` themselves (the workspace's
+setup prompt names it). `aveline whoami` and `aveline --version` show
+which address is in use. A warning goes to stderr only; stdout stays the
+JSON envelope.
+
 Common chains:
 
 ```sh

@@ -21,7 +21,7 @@ type Client struct {
 	HTTP    *http.Client
 }
 
-// New constructs a Client. baseURL is the API root, e.g. "https://app.aveline.ai".
+// New constructs a Client. baseURL is the API root, e.g. "https://wiki.example.com".
 // token is the bearer token (can be empty for unauthenticated calls like
 // /api/heartbeat).
 func New(baseURL, token string) *Client {

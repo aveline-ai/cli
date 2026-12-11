@@ -7,8 +7,10 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/aveline-ai/cli/internal/api"
@@ -60,8 +62,13 @@ publish deliberately with --visibility workspace / --bucket team.`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
+	// --version also says which Aveline this CLI talks to, and why.
+	cobra.AddTemplateFunc("apiURLLine", apiURLLine)
+	root.SetVersionTemplate(`{{with .Name}}{{printf "%s " .}}{{end}}{{printf "version %s" .Version}}
+{{apiURLLine}}
+`)
 
-	root.PersistentFlags().StringVar(&flagAPIURL, "api-url", "", "Override the API URL (otherwise from $AVELINE_API_URL or config).")
+	root.PersistentFlags().StringVar(&flagAPIURL, "api-url", "", "The Aveline instance to talk to, e.g. https://wiki.example.com (otherwise from $AVELINE_API_URL or the address saved by `aveline login`).")
 	root.PersistentFlags().StringVarP(&flagWorkspace, "workspace", "w", "", "Workspace slug to target. Overrides the config's default.")
 	root.PersistentFlags().BoolVar(&flagHuman, "human", false, "Pretty-print JSON for humans. Default is the raw API envelope (for agents).")
 
@@ -196,14 +203,53 @@ func loadCfg() config.Config {
 	return cfg
 }
 
+// loginHint is the command a person runs to point this CLI at their
+// instance.
+const loginHint = "aveline login --api-url <your instance>"
+
+// stderr is where warnings go (a variable so tests can capture it).
+var stderr io.Writer = os.Stderr
+
+// legacyWarning is printed at most once per run, to stderr only, so JSON
+// on stdout stays clean.
+var legacyWarning sync.Once
+
+// resolveURL is the effective API URL for this run. A config saved before
+// addresses were required still works against the old default, with one
+// warning line; with no address at all it is an error saying how to log
+// in with one.
+func resolveURL() (string, error) {
+	url, src := loadCfg().Resolve(flagAPIURL)
+	switch src {
+	case config.SourceNone:
+		return "", fmt.Errorf("no Aveline address configured — run `%s` (or pass --api-url / set $AVELINE_API_URL)", loginHint)
+	case config.SourceLegacy:
+		legacyWarning.Do(func() {
+			fmt.Fprintf(stderr, "This CLI is using the old default address %s, which is being retired. Run: %s\n", config.LegacyAPIURL, loginHint)
+		})
+	}
+	return url, nil
+}
+
+// apiURLLine describes the address in use, for --version.
+func apiURLLine() string {
+	url, src := loadCfg().Resolve(flagAPIURL)
+	if src == config.SourceNone {
+		return "api_url: not set (run `" + loginHint + "`)"
+	}
+	return fmt.Sprintf("api_url: %s (from %s)", url, src)
+}
+
 // resolveAPI builds an api.Client from config + flags. Most verbs
 // need this. unauthenticated=true skips the token check.
 func resolveAPI(unauthenticated bool) (*api.Client, error) {
-	cfg := loadCfg()
-	url := cfg.Resolve(flagAPIURL)
-	token := cfg.Token
+	url, err := resolveURL()
+	if err != nil {
+		return nil, err
+	}
+	token := loadCfg().Token
 	if !unauthenticated && token == "" {
-		return nil, fmt.Errorf("not logged in — run `aveline login` to paste an API key")
+		return nil, fmt.Errorf("not logged in — run `%s` to paste an API key", loginHint)
 	}
 	return api.New(url, token), nil
 }

@@ -16,12 +16,29 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/BurntSushi/toml"
 )
 
-// DefaultAPIURL is the production Aveline API URL.
-const DefaultAPIURL = "https://app.aveline.ai"
+// LegacyAPIURL is the address older versions of this CLI used when none
+// was saved. It is no longer a default: it is used only for a config that
+// has a token but no api_url (an existing login from before addresses were
+// required), with a warning, while that address still forwards.
+//
+// A variable only so tests can point it at a local server.
+var LegacyAPIURL = "https://app.aveline.ai"
+
+// Source says where the effective API URL came from.
+type Source string
+
+const (
+	SourceFlag   Source = "flag"
+	SourceEnv    Source = "env"
+	SourceConfig Source = "config"
+	SourceLegacy Source = "old default"
+	SourceNone   Source = "not set"
+)
 
 // Config is the on-disk shape of ~/.config/aveline/config.toml.
 type Config struct {
@@ -86,17 +103,33 @@ func Save(c Config) error {
 	return nil
 }
 
-// Resolve produces the effective API URL given precedence:
-// flag > AVELINE_API_URL > config > DefaultAPIURL.
-func (c Config) Resolve(flagAPIURL string) string {
+// Resolve produces the effective API URL and where it came from, given
+// precedence: flag > AVELINE_API_URL > config. A config with a token but
+// no api_url (a login from before addresses were required) gets
+// LegacyAPIURL with SourceLegacy; anything else without an address gets
+// "" and SourceNone.
+func (c Config) Resolve(flagAPIURL string) (string, Source) {
 	if flagAPIURL != "" {
-		return flagAPIURL
+		return NormalizeURL(flagAPIURL), SourceFlag
 	}
 	if env := os.Getenv("AVELINE_API_URL"); env != "" {
-		return env
+		return NormalizeURL(env), SourceEnv
 	}
 	if c.APIURL != "" {
-		return c.APIURL
+		return NormalizeURL(c.APIURL), SourceConfig
 	}
-	return DefaultAPIURL
+	if c.Token != "" {
+		return LegacyAPIURL, SourceLegacy
+	}
+	return "", SourceNone
+}
+
+// NormalizeURL trims spaces and trailing slashes and adds https:// to a
+// bare host name ("wiki.example.com" -> "https://wiki.example.com").
+func NormalizeURL(raw string) string {
+	u := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if u != "" && !strings.Contains(u, "://") {
+		u = "https://" + u
+	}
+	return u
 }
