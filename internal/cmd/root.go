@@ -6,6 +6,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -44,6 +45,11 @@ written to stderr as the API's machine-readable error envelope; the
 process exit code groups them (2 = validation, 3 = auth, 4 = not
 found, 1 = network / other).
 
+FIRST, the address: every Aveline is its own instance and this CLI has
+no built-in one. ` + "`aveline login --api-url https://<your instance>`" + ` saves it
+(and keeps a saved key); --api-url / $AVELINE_API_URL override it per
+call. ` + "`aveline whoami`" + ` shows which address answered.
+
 START HERE (agents): run these before anything else —
   aveline guide             how Aveline itself works (read it on a first
                             session in a workspace, or when the person
@@ -60,8 +66,13 @@ publish deliberately with --visibility workspace / --bucket team.`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
+	// --version also says which Aveline this CLI talks to, and why.
+	cobra.AddTemplateFunc("apiURLLine", apiURLLine)
+	root.SetVersionTemplate(`{{with .Name}}{{printf "%s " .}}{{end}}{{printf "version %s" .Version}}
+{{apiURLLine}}
+`)
 
-	root.PersistentFlags().StringVar(&flagAPIURL, "api-url", "", "Override the API URL (otherwise from $AVELINE_API_URL or config).")
+	root.PersistentFlags().StringVar(&flagAPIURL, "api-url", "", "The Aveline instance to talk to, e.g. https://wiki.example.com (otherwise from $AVELINE_API_URL or the address saved by `aveline login`).")
 	root.PersistentFlags().StringVarP(&flagWorkspace, "workspace", "w", "", "Workspace slug to target. Overrides the config's default.")
 	root.PersistentFlags().BoolVar(&flagHuman, "human", false, "Pretty-print JSON for humans. Default is the raw API envelope (for agents).")
 
@@ -179,9 +190,13 @@ publish deliberately with --visibility workspace / --bucket team.`,
 func Execute(version string) {
 	root := Root(version)
 	if err := root.Execute(); err != nil {
-		// Errors are already rendered by handle() via PrintError. The
-		// returned error here is usually a cobra usage error. Still
-		// exit non-zero.
+		// An API-style error (no address, a rejected key, a bad address)
+		// is printed as the usual JSON envelope with its exit code.
+		var apiErr *api.Error
+		if errors.As(err, &apiErr) {
+			os.Exit(output.PrintError(apiErr))
+		}
+		// Otherwise usually a cobra usage error. Still exit non-zero.
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -196,14 +211,51 @@ func loadCfg() config.Config {
 	return cfg
 }
 
+// loginHint is the one command that points this CLI at an instance. It
+// keeps a saved key, so an old login only needs the address.
+const loginHint = "aveline login --api-url https://<your instance>"
+
+// noAddress is the error every verb returns when no address is set. It
+// is an API-style error (code no_api_url, exit 3 like other "log in
+// again" errors) so agents get the usual JSON envelope on stderr.
+func noAddress() *api.Error {
+	msg := "No Aveline address is configured. Run: " + loginHint
+	if loadCfg().Token != "" {
+		msg = "Your saved login has no Aveline address (this CLI no longer assumes " + config.OldDefaultAPIURL +
+			"). Run: " + loginHint + " (your saved API key is kept)"
+	}
+	return &api.Error{Code: "no_api_url", Message: msg, HTTPStatus: 401}
+}
+
+// resolveURL is the effective API URL for this run, or the no_api_url
+// error.
+func resolveURL() (string, error) {
+	url, src := loadCfg().Resolve(flagAPIURL)
+	if src == config.SourceNone {
+		return "", noAddress()
+	}
+	return url, nil
+}
+
+// apiURLLine describes the address in use, for --version.
+func apiURLLine() string {
+	url, src := loadCfg().Resolve(flagAPIURL)
+	if src == config.SourceNone {
+		return "api_url: not set (run `" + loginHint + "`)"
+	}
+	return fmt.Sprintf("api_url: %s (from %s)", url, src)
+}
+
 // resolveAPI builds an api.Client from config + flags. Most verbs
 // need this. unauthenticated=true skips the token check.
 func resolveAPI(unauthenticated bool) (*api.Client, error) {
-	cfg := loadCfg()
-	url := cfg.Resolve(flagAPIURL)
-	token := cfg.Token
+	url, err := resolveURL()
+	if err != nil {
+		return nil, err
+	}
+	token := loadCfg().Token
 	if !unauthenticated && token == "" {
-		return nil, fmt.Errorf("not logged in — run `aveline login` to paste an API key")
+		return nil, &api.Error{Code: "unauthorized", Message: "Not logged in. Run: aveline login (it asks for your API key)", HTTPStatus: 401}
 	}
 	return api.New(url, token), nil
 }

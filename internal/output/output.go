@@ -14,6 +14,7 @@
 package output
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -55,8 +56,13 @@ func PrintError(err *api.Error) int {
 	if err.Details != nil && len(err.Details) > 0 {
 		emit["error"].(map[string]any)["details"] = err.Details
 	}
-	b, _ := json.Marshal(emit)
-	fmt.Fprintln(os.Stderr, string(b))
+	// No HTML escaping: messages carry commands like `--api-url
+	// https://<your instance>` that should read as typed.
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(emit) // Encode ends the line
+	fmt.Fprint(os.Stderr, buf.String())
 
 	// Status-based exit code makes the agent able to branch in shell:
 	// 0 = success, 2 = validation/business error, 3 = auth, 4 = not

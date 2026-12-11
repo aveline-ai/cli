@@ -28,15 +28,22 @@ Grab the archive for your OS/arch from the
 [releases page](https://github.com/aveline-ai/cli/releases/latest):
 
 ```sh
-gh release download --repo aveline-ai/cli --pattern "*$(uname -s)_$(uname -m)*.tar.gz" -O - | tar xz
-sudo mv aveline /usr/local/bin/
+os=$(uname -s | tr '[:upper:]' '[:lower:]')
+arch=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
+gh release download --repo aveline-ai/cli --pattern "aveline_*_${os}_${arch}.tar.gz" -O - | tar xz aveline
+sudo mv aveline /usr/local/bin/      # or anywhere on your PATH
 ```
+
+Upgrading is the same: download the new release over the old binary.
+After upgrading from a version before v0.22, run
+`aveline login --api-url https://<your instance>` once (your saved key is
+kept).
 
 ## Quick start
 
 ```sh
-aveline login --token avl_...                  # or pipe via $AVELINE_TOKEN
-aveline whoami
+aveline login --api-url https://wiki.example.com   # your instance; asks for your API key (or --token / $AVELINE_TOKEN)
+aveline whoami                                 # shows the api_url in use
 aveline list-workspaces
 aveline use-workspace stable-pod               # save default in config
 
@@ -55,16 +62,25 @@ aveline edit-doc deploy-guide \
 `~/.config/aveline/config.toml` (mode `0600`).
 
 ```toml
-api_url   = "https://app.aveline.ai"
+api_url   = "https://wiki.example.com"
 token     = "avl_..."
 workspace = "stable-pod"
 ```
 
 Precedence for each setting:
 
-- **API URL**: `--api-url` flag > `$AVELINE_API_URL` > config > default
-  `https://app.aveline.ai`.
-- **Token**: `--token` flag (login only) > `$AVELINE_TOKEN` (login only) > config.
+- **API URL**: `--api-url` flag > `$AVELINE_API_URL` > config. There is no
+  built-in default: every Aveline is its own instance. Without an address
+  every verb exits 3 with the usual error envelope on stderr, code
+  `no_api_url`, saying what to run:
+  `aveline login --api-url https://<your instance>`. That one command also
+  fixes a login saved by a CLI before v0.22 (a key but no address): it keeps
+  the saved key, checks the address is an Aveline (`/api/heartbeat`) and that
+  the key works there (`/api/me`), saves the address, and prints who you are
+  and your workspaces. The address must be `https://`, or `http://` for
+  localhost only. `aveline whoami` (an `api_url` key in its JSON) and
+  `aveline --version` show the address in use.
+- **Token**: `--token` flag (login only) > `$AVELINE_TOKEN` (login only) > config > prompt (login only, when none is saved).
 - **Workspace**: `--workspace`/`-w` flag > config.
 
 ## Output contract
