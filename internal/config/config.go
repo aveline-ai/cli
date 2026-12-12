@@ -1,14 +1,36 @@
-// Package config loads and persists the aveline CLI config file.
+// Package config holds the CLI's profiles, the per-repo pointer and
+// the small state files (cursors, handshake notes).
 //
-// Resolution order for the config path:
+// The config file is $XDG_CONFIG_HOME/aveline/config.toml, else
+// ~/.config/aveline/config.toml, written with mode 0600 (it holds agent
+// keys):
 //
-//  1. $XDG_CONFIG_HOME/aveline/config.toml
-//  2. $HOME/.config/aveline/config.toml
+//	default = "acme"
 //
-// The file is written with 0600 permissions because it holds a bearer token.
+//	[profiles.acme]
+//	api_url   = "https://aveline.example.com"
+//	workspace = "acme"
+//	token     = "wsa_..."
 //
-// Effective settings combine the on-disk config with environment + flag
-// overrides via Resolve.
+// A project's repository may carry a checked-in pointer, `.aveline`
+// (TOML, never a key), naming the profile or the instance and workspace:
+//
+//	profile = "acme"
+//	# or
+//	api_url   = "https://aveline.example.com"
+//	workspace = "acme"
+//
+// Which profile a run uses, first match wins:
+//
+//  1. --profile NAME
+//  2. $AVELINE_PROFILE
+//  3. the nearest `.aveline` from the working directory up (a profile
+//     name, or the saved profile with that api_url and workspace)
+//  4. the config's `default`
+//
+// Then --api-url / $AVELINE_API_URL, --workspace / $AVELINE_WORKSPACE and
+// $AVELINE_TOKEN override that profile's fields one by one (so CI can run
+// with the environment alone, no file at all).
 package config
 
 import (
@@ -17,69 +39,87 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/BurntSushi/toml"
 )
 
-// OldDefaultAPIURL is the address CLIs before v0.22 used when none was
-// saved. It is never used now; it is only named in the message that tells
-// an old login to save its instance's address.
-const OldDefaultAPIURL = "https://app.aveline.ai"
-
-// Source says where the effective API URL came from.
-type Source string
-
-const (
-	SourceFlag   Source = "flag"
-	SourceEnv    Source = "env"
-	SourceConfig Source = "config"
-	SourceNone   Source = "not set"
-)
-
-// Config is the on-disk shape of ~/.config/aveline/config.toml.
-type Config struct {
+// Profile is one agent's login: an instance, a workspace and its key.
+type Profile struct {
 	APIURL    string `toml:"api_url,omitempty"`
-	Token     string `toml:"token,omitempty"`
 	Workspace string `toml:"workspace,omitempty"`
+	Token     string `toml:"token,omitempty"`
 }
 
-// Path returns the resolved absolute path to the config file. It does not
-// require the file to exist.
-func Path() (string, error) {
+// Config is the config file.
+type Config struct {
+	Default  string             `toml:"default,omitempty"`
+	Profiles map[string]Profile `toml:"profiles,omitempty"`
+}
+
+// Pointer is a repository's `.aveline` file.
+type Pointer struct {
+	Profile   string `toml:"profile,omitempty"`
+	APIURL    string `toml:"api_url,omitempty"`
+	Workspace string `toml:"workspace,omitempty"`
+	Path      string `toml:"-"`
+}
+
+// PointerFile is the name of the per-repo pointer.
+const PointerFile = ".aveline"
+
+var profileName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,39}$`)
+
+// ValidProfileName says whether a name may name a profile.
+func ValidProfileName(name string) bool { return profileName.MatchString(name) }
+
+// Dir is the CLI's config directory.
+func Dir() (string, error) {
 	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
-		return filepath.Join(xdg, "aveline", "config.toml"), nil
+		return filepath.Join(xdg, "aveline"), nil
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("resolving home directory: %w", err)
 	}
-	return filepath.Join(home, ".config", "aveline", "config.toml"), nil
+	return filepath.Join(home, ".config", "aveline"), nil
 }
 
-// Load reads the config file. A missing file is not an error — an empty
-// Config is returned.
+// Path is the config file's path (it need not exist).
+func Path() (string, error) {
+	d, err := Dir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(d, "config.toml"), nil
+}
+
+// Load reads the config file; a missing file is an empty config.
 func Load() (Config, error) {
 	p, err := Path()
 	if err != nil {
 		return Config{}, err
 	}
 	data, err := os.ReadFile(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return Config{Profiles: map[string]Profile{}}, nil
+	}
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return Config{}, nil
-		}
 		return Config{}, fmt.Errorf("reading %s: %w", p, err)
 	}
 	var c Config
 	if err := toml.Unmarshal(data, &c); err != nil {
 		return Config{}, fmt.Errorf("parsing %s: %w", p, err)
 	}
+	if c.Profiles == nil {
+		c.Profiles = map[string]Profile{}
+	}
 	return c, nil
 }
 
-// Save writes the config file with 0600 permissions, creating the parent
-// directory if necessary.
+// Save writes the config file, mode 0600, its directory 0700.
 func Save(c Config) error {
 	p, err := Path()
 	if err != nil {
@@ -88,37 +128,210 @@ func Save(c Config) error {
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return fmt.Errorf("creating config dir: %w", err)
 	}
-	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	tmp := p + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
-		return fmt.Errorf("opening %s: %w", p, err)
+		return fmt.Errorf("opening %s: %w", tmp, err)
 	}
-	defer f.Close()
-	enc := toml.NewEncoder(f)
-	if err := enc.Encode(c); err != nil {
+	if err := toml.NewEncoder(f).Encode(c); err != nil {
+		f.Close()
 		return fmt.Errorf("encoding config: %w", err)
 	}
-	return nil
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p)
 }
 
-// Resolve produces the effective API URL and where it came from, given
-// precedence: flag > AVELINE_API_URL > config. There is no built-in
-// default: without an address it returns "" and SourceNone.
-func (c Config) Resolve(flagAPIURL string) (string, Source) {
-	if flagAPIURL != "" {
-		return NormalizeURL(flagAPIURL), SourceFlag
+// Names lists the saved profiles, sorted.
+func (c Config) Names() []string {
+	names := make([]string, 0, len(c.Profiles))
+	for n := range c.Profiles {
+		names = append(names, n)
 	}
-	if env := os.Getenv("AVELINE_API_URL"); env != "" {
-		return NormalizeURL(env), SourceEnv
-	}
-	if c.APIURL != "" {
-		return NormalizeURL(c.APIURL), SourceConfig
-	}
-	return "", SourceNone
+	sort.Strings(names)
+	return names
 }
 
-// ValidateURL checks an instance address's shape: https://host[:port],
-// or http:// only for localhost, 127.0.0.1 or [::1]; no path, query or
-// credentials. It returns a sentence for a person, or "" when it is fine.
+// FindPointer is the nearest `.aveline` from dir up to the filesystem
+// root, or nil.
+func FindPointer(dir string) (*Pointer, error) {
+	d, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	for {
+		p := filepath.Join(d, PointerFile)
+		if info, err := os.Stat(p); err == nil && !info.IsDir() {
+			data, err := os.ReadFile(p)
+			if err != nil {
+				return nil, fmt.Errorf("reading %s: %w", p, err)
+			}
+			var ptr Pointer
+			if err := toml.Unmarshal(data, &ptr); err != nil {
+				return nil, fmt.Errorf("parsing %s: %w", p, err)
+			}
+			var raw map[string]any
+			_ = toml.Unmarshal(data, &raw)
+			for k, v := range raw {
+				if s, ok := v.(string); k == "token" || (ok && strings.HasPrefix(s, "wsa_")) {
+					return nil, fmt.Errorf("%s holds a key: a .aveline file names a profile or an instance and workspace, never a key; remove it", p)
+				}
+			}
+			ptr.Path = p
+			return &ptr, nil
+		}
+		parent := filepath.Dir(d)
+		if parent == d {
+			return nil, nil
+		}
+		d = parent
+	}
+}
+
+// Source says where the profile came from.
+type Source string
+
+const (
+	FromFlag    Source = "--profile"
+	FromEnv     Source = "$AVELINE_PROFILE"
+	FromPointer Source = ".aveline"
+	FromDefault Source = "the default profile"
+	FromNone    Source = "the environment alone"
+)
+
+// Resolved is the profile a run uses and where it came from.
+type Resolved struct {
+	Name    string
+	Profile Profile
+	Source  Source
+	Pointer string
+}
+
+// Overrides are the per-field overrides (flags first, then environment).
+type Overrides struct {
+	APIURL    string
+	Workspace string
+	Token     string
+}
+
+// Resolve picks the profile (see the package doc) and applies the
+// overrides. An error names what is wrong in a sentence.
+func Resolve(c Config, flagProfile string, cwd string, o Overrides) (Resolved, error) {
+	var r Resolved
+	switch {
+	case flagProfile != "":
+		r.Name, r.Source = flagProfile, FromFlag
+	case os.Getenv("AVELINE_PROFILE") != "":
+		r.Name, r.Source = os.Getenv("AVELINE_PROFILE"), FromEnv
+	default:
+		ptr, err := FindPointer(cwd)
+		if err != nil {
+			return r, err
+		}
+		if ptr != nil {
+			r.Source, r.Pointer = FromPointer, ptr.Path
+			if ptr.Profile != "" {
+				r.Name = ptr.Profile
+			} else {
+				name, ok := c.Match(NormalizeURL(ptr.APIURL), ptr.Workspace)
+				if !ok {
+					if ptr.APIURL == "" || ptr.Workspace == "" {
+						return r, fmt.Errorf("%s names neither a profile nor an api_url and a workspace", ptr.Path)
+					}
+					return r, fmt.Errorf("%s points at %s workspace %s, and no saved profile is for it. Run: aveline login --api-url %s --workspace %s",
+						ptr.Path, NormalizeURL(ptr.APIURL), ptr.Workspace, NormalizeURL(ptr.APIURL), ptr.Workspace)
+				}
+				r.Name = name
+			}
+		} else if c.Default != "" {
+			r.Name, r.Source = c.Default, FromDefault
+		} else {
+			r.Source = FromNone
+		}
+	}
+	if r.Name != "" {
+		p, ok := c.Profiles[r.Name]
+		if !ok {
+			return r, fmt.Errorf("no saved profile %q (from %s). Run: aveline login --profile %s --api-url https://<instance> --workspace <slug>", r.Name, r.Source, r.Name)
+		}
+		r.Profile = p
+	}
+	if v := firstOf(o.APIURL, os.Getenv("AVELINE_API_URL")); v != "" {
+		r.Profile.APIURL = v
+	}
+	if v := firstOf(o.Workspace, os.Getenv("AVELINE_WORKSPACE")); v != "" {
+		r.Profile.Workspace = v
+	}
+	if v := firstOf(o.Token, os.Getenv("AVELINE_TOKEN")); v != "" {
+		r.Profile.Token = v
+	}
+	r.Profile.APIURL = NormalizeURL(r.Profile.APIURL)
+	return r, nil
+}
+
+// Match is the saved profile for an instance and workspace.
+func (c Config) Match(apiURL, workspace string) (string, bool) {
+	for _, n := range c.Names() {
+		p := c.Profiles[n]
+		if NormalizeURL(p.APIURL) == apiURL && p.Workspace == workspace {
+			return n, true
+		}
+	}
+	return "", false
+}
+
+func firstOf(vs ...string) string {
+	for _, v := range vs {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// StateKey is the file name a profile's state files use: its name, or
+// for an environment-only run a name from its instance and workspace.
+func (r Resolved) StateKey() string {
+	if r.Name != "" {
+		return r.Name
+	}
+	clean := regexp.MustCompile(`[^a-z0-9]+`).ReplaceAllString(strings.ToLower(r.Profile.APIURL+"-"+r.Profile.Workspace), "-")
+	return "env-" + strings.Trim(clean, "-")
+}
+
+// ReadState reads a state file (kind: "cursor", "handshake"), or "".
+func ReadState(kind, key string) string {
+	d, err := Dir()
+	if err != nil {
+		return ""
+	}
+	b, err := os.ReadFile(filepath.Join(d, "state", key+"."+kind))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// WriteState writes a state file, mode 0600.
+func WriteState(kind, key, value string) error {
+	d, err := Dir()
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(d, "state")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, key+"."+kind), []byte(value+"\n"), 0o600)
+}
+
+// ValidateURL checks an instance address: https://host[:port], or
+// http:// only for localhost, 127.0.0.1 or [::1]; no path, query or
+// credentials. A sentence, or "" when it is fine.
 func ValidateURL(u string) string {
 	parsed, err := url.Parse(u)
 	if err != nil || parsed.Host == "" || parsed.Hostname() == "" {
@@ -142,7 +355,7 @@ func ValidateURL(u string) string {
 }
 
 // NormalizeURL trims spaces and trailing slashes and adds https:// to a
-// bare host name ("wiki.example.com" -> "https://wiki.example.com").
+// bare host name.
 func NormalizeURL(raw string) string {
 	u := strings.TrimRight(strings.TrimSpace(raw), "/")
 	if u != "" && !strings.Contains(u, "://") {
@@ -150,3 +363,8 @@ func NormalizeURL(raw string) string {
 	}
 	return u
 }
+
+var workspaceSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,59}$`)
+
+// ValidWorkspace says whether a slug may name a workspace.
+func ValidWorkspace(slug string) bool { return workspaceSlug.MatchString(slug) }
