@@ -2,10 +2,10 @@ package cmd
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 
 	"github.com/aveline-ai/cli/internal/api"
@@ -13,200 +13,205 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func loginCmd() *cobra.Command {
+var agentKey = regexp.MustCompile(`^wsa_[A-Za-z0-9_-]{43}$`)
+
+func (a *app) loginCmd() *cobra.Command {
 	var token string
-	var apiURL string
-
+	var makeDefault bool
 	c := &cobra.Command{
-		Use:   "login",
-		Short: "Point the CLI at your Aveline instance and save your API key.",
-		Long: `Save the address of your Aveline instance and your API key so future
-verbs reach it and authenticate automatically.
+		Use:   "login --api-url https://<instance> --workspace <slug> [--token wsa_...] [--profile NAME]",
+		Short: "Save an agent key for one workspace of an instance, as a profile.",
+		Long: `Save an agent key (wsa_...) for one workspace of one Aveline instance, as
+a named profile (default name: the workspace's slug).
 
-The address is required: --api-url, $AVELINE_API_URL, the address
-already saved, or (in a terminal) a prompt. There is no built-in
-default: every Aveline is its own instance. It must be https://, or
-http:// for localhost only.
+The key comes from --token, $AVELINE_TOKEN, or the first line of stdin;
+it is never an argument you should leave in a shell history: prefer
+stdin or the environment. Before saving, login checks that the address is
+an Aveline (GET /api/heartbeat, which also says the oldest CLI it accepts)
+and that the key is this workspace's (whoami). Nothing is saved if either
+fails. The first profile saved becomes the default (--default makes this
+one the default). The config file is ~/.config/aveline/config.toml
+($XDG_CONFIG_HOME/aveline), mode 0600. A new key starts its profile's
+wait cursor afresh.
 
-The key comes from --token, $AVELINE_TOKEN, the key already saved, or
-(when none is saved) a prompt. So a login from an older CLI that has a
-key but no address is fixed with just:
-
-  aveline login --api-url https://<your instance>
-
-Before saving, login checks the address is an Aveline (its heartbeat)
-and that the key works there (whoami), then prints who you are and the
-workspaces you see. Nothing is saved if either check fails. Both are
-stored in ~/.config/aveline/config.toml with mode 0600.`,
-		Example: `  aveline login --api-url https://wiki.example.com          # keeps a saved key, or asks for one
-  aveline login --api-url https://wiki.example.com --token avl_abc...
-  echo $AVELINE_TOKEN | aveline login --api-url https://wiki.example.com`,
-		SilenceUsage: true,
+Prints whoami's answer and {profile}. Exits 2 (usage), 4 (the key is not
+this workspace's, or the workspace is not there), 6 (network), 9 (this
+CLI is too old for the server).`,
+		Example: `  printf '%s\n' "$KEY" | aveline login --api-url https://aveline.example.com --workspace acme
+  AVELINE_TOKEN=wsa_... aveline login --api-url http://localhost:4782 --workspace acme --profile acme-local`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg := loadCfg()
-
-			// Address: --api-url > $AVELINE_API_URL > saved > prompt.
-			addr := config.NormalizeURL(apiURL)
-			if addr == "" {
-				addr = config.NormalizeURL(flagAPIURL)
-			}
-			if addr == "" {
-				addr = config.NormalizeURL(os.Getenv("AVELINE_API_URL"))
-			}
-			if addr == "" {
-				addr = config.NormalizeURL(cfg.APIURL)
-			}
-			if addr == "" && isTerminal() {
-				fmt.Fprint(os.Stderr, "Aveline address (e.g. https://wiki.example.com): ")
-				addr = config.NormalizeURL(readLine())
-			}
-			if addr == "" {
-				return noAddress()
+			addr := config.NormalizeURL(firstNonEmpty(a.apiURL, os.Getenv("AVELINE_API_URL")))
+			work := firstNonEmpty(a.work, os.Getenv("AVELINE_WORKSPACE"))
+			if addr == "" || work == "" {
+				return usage("login needs --api-url https://<instance> and --workspace <slug>")
 			}
 			if problem := config.ValidateURL(addr); problem != "" {
-				return &api.Error{Code: "invalid_api_url", Message: problem + ". Run: " + loginHint, HTTPStatus: 422}
+				return usage("%s", problem)
 			}
-
-			// Key: --token > $AVELINE_TOKEN > saved > prompt.
-			if token == "" {
-				token = os.Getenv("AVELINE_TOKEN")
+			if !config.ValidWorkspace(work) {
+				return usage("%q is not a workspace's slug", work)
 			}
-			if token == "" {
-				token = cfg.Token
+			name := firstNonEmpty(a.profile, work)
+			if !config.ValidProfileName(name) {
+				return usage("%q is not a profile name (lowercase letters, digits, - and _, 40 at most)", name)
 			}
-			if token == "" {
-				fmt.Fprint(os.Stderr, "API token: ")
-				token = readLine()
-			}
-			if token == "" {
-				return &api.Error{Code: "validation_failed", Message: "No API key: pass --token, set $AVELINE_TOKEN, or paste it at the prompt.", HTTPStatus: 422}
-			}
-			if !strings.HasPrefix(token, "avl_") {
-				return &api.Error{Code: "validation_failed", Message: fmt.Sprintf("API keys start with 'avl_' — got %q", truncate(token, 12)), HTTPStatus: 422}
-			}
-
-			// Is it an Aveline, and does the key work there?
-			ctx, cancel := withTimeout()
-			defer cancel()
-			client := api.New(addr, token)
-			beat, apiErr := client.Get(ctx, "/api/heartbeat", nil)
-			var hb struct {
-				Service string `json:"service"`
-			}
-			if apiErr != nil || json.Unmarshal(beat, &hb) != nil || hb.Service != "aveline" {
-				return &api.Error{Code: "not_aveline", Message: fmt.Sprintf("%s did not answer as an Aveline instance (GET /api/heartbeat). Check the address. Run: %s", addr, loginHint)}
-			}
-			me, apiErr := client.Get(ctx, "/api/me", nil)
-			if apiErr != nil {
-				if apiErr.HTTPStatus == 401 || apiErr.HTTPStatus == 403 {
-					apiErr.Message = fmt.Sprintf("%s rejected this API key (%s). Mint one in that instance under Settings, API keys, then run: aveline login --api-url %s --token avl_...", addr, apiErr.Message, addr)
+			key := firstNonEmpty(token, os.Getenv("AVELINE_TOKEN"))
+			if key == "" {
+				if f, ok := a.stdin.(*os.File); ok {
+					if info, err := f.Stat(); err == nil && info.Mode()&os.ModeCharDevice != 0 {
+						fmt.Fprint(a.stderr, "Agent key (wsa_...): ")
+					}
 				}
-				return apiErr
+				line, _ := bufio.NewReader(a.stdin).ReadString('\n')
+				key = strings.TrimSpace(line)
+			}
+			if !agentKey.MatchString(key) {
+				return usage("an agent key is wsa_ and 43 more characters (the key shown once when it was minted)")
 			}
 
-			cfg.Token = token
-			cfg.APIURL = addr
-			if err := config.Save(cfg); err != nil {
+			a.resolved = config.Resolved{Name: name, Profile: config.Profile{APIURL: addr, Workspace: work, Token: key}}
+			a.client = api.New(addr, work, key, "aveline-cli/"+a.version)
+			if err := a.handshake(true); err != nil {
 				return err
 			}
-			return handle(withAPIURL(me, nil, addr), nil)
+			raw, err := a.getRaw("/whoami", nil)
+			if err != nil {
+				return err
+			}
+
+			cfg, lerr := config.Load()
+			if lerr != nil {
+				return fail(ExitUsage, "config", "%s", lerr)
+			}
+			cfg.Profiles[name] = a.resolved.Profile
+			if cfg.Default == "" || makeDefault {
+				cfg.Default = name
+			}
+			if err := config.Save(cfg); err != nil {
+				return fail(ExitOther, "config", "%s", err)
+			}
+			_ = config.WriteState("cursor", name, "")
+			return a.printWhoami(raw, string(config.FromFlag))
 		},
 	}
-
-	c.Flags().StringVar(&token, "token", "", "API key (avl_...). If omitted: $AVELINE_TOKEN, the saved key, or a prompt.")
-	c.Flags().StringVar(&apiURL, "api-url", "", "Your Aveline instance's address, e.g. https://wiki.example.com (checked, then saved).")
+	c.Flags().StringVar(&token, "token", "", "The agent key (else $AVELINE_TOKEN, else the first line of stdin).")
+	c.Flags().BoolVar(&makeDefault, "default", false, "Make this profile the default.")
 	return c
 }
 
-func logoutCmd() *cobra.Command {
+func (a *app) logoutCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:          "logout",
-		Short:        "Clear the saved token (workspace + API URL preserved).",
-		SilenceUsage: true,
+		Use:   "logout [--profile NAME]",
+		Short: "Forget a profile (its key, its cursor). The key itself stays valid until an owner rotates it.",
+		Long: `Forget a saved profile: its key and its state files. The key is still
+valid on the server until an owner rotates it in the workspace's page.
+Prints {ok, profile}. Exits 2 when there is no such profile.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg := loadCfg()
-			cfg.Token = ""
+			cfg, err := config.Load()
+			if err != nil {
+				return fail(ExitUsage, "config", "%s", err)
+			}
+			r, err := config.Resolve(cfg, a.profile, a.cwd, config.Overrides{})
+			if err != nil || r.Name == "" {
+				return usage("no profile to forget (name one with --profile)")
+			}
+			delete(cfg.Profiles, r.Name)
+			if cfg.Default == r.Name {
+				cfg.Default = ""
+			}
 			if err := config.Save(cfg); err != nil {
-				return err
+				return fail(ExitOther, "config", "%s", err)
 			}
-			fmt.Fprintln(os.Stdout, `{"ok":true}`)
-			return nil
+			_ = config.WriteState("cursor", r.Name, "")
+			out, _ := json.Marshal(map[string]any{"ok": true, "profile": r.Name})
+			return a.print(out)
 		},
 	}
 }
 
-func whoamiCmd() *cobra.Command {
+func (a *app) whoamiCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:          "whoami",
-		Short:        "GET /api/me — current user + accessible workspaces, and the api_url in use.",
-		SilenceUsage: true,
+		Use:   "whoami",
+		Short: "Which instance, workspace and agent this is (run it first).",
+		Long: `The server's whoami, with what this CLI adds:
+
+  {ok, agent: {id, name, kind}, works_for, workspace: {id, slug},
+   key: {id, kind, minted_by}, server: {version, min_cli},
+   instance, profile, profile_source, cli: {version}}
+
+agent.kind is "deployer" (the one agent that ships: cards, approved,
+spend, withdraw, release) or "builder" (builds and hands over; refused
+every deployer door, exit 8). works_for is a builder's person;
+key.minted_by who minted the key. Exits 3 (no key), 4 (the key is not
+this workspace's: revoked, rotated, another workspace's), 6, 9.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			client, err := resolveAPI(false)
+			if err := a.ready(); err != nil {
+				return err
+			}
+			raw, err := a.getRaw("/whoami", nil)
 			if err != nil {
 				return err
 			}
-			ctx, cancel := withTimeout()
-			defer cancel()
-			raw, apiErr := client.Get(ctx, "/api/me", nil)
-			return handle(withAPIURL(raw, apiErr, client.BaseURL), apiErr)
+			return a.printWhoami(raw, string(a.resolved.Source))
 		},
 	}
 }
 
-func heartbeatCmd() *cobra.Command {
+func (a *app) printWhoami(raw []byte, source string) error {
+	var m map[string]any
+	if err := decode(raw, &m); err != nil {
+		return err
+	}
+	m["instance"] = a.resolved.Profile.APIURL
+	m["profile"] = a.resolved.Name
+	m["profile_source"] = source
+	if a.resolved.Pointer != "" {
+		m["pointer"] = a.resolved.Pointer
+	}
+	m["cli"] = map[string]any{"version": a.version}
+	out, _ := json.Marshal(m)
+	return a.print(out)
+}
+
+func (a *app) profilesCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:          "heartbeat",
-		Short:        "GET /api/heartbeat — service + version (no auth).",
-		SilenceUsage: true,
+		Use:   "profiles",
+		Short: "The saved profiles (never their keys), and which one this directory uses.",
+		Long: `{ok, default, current, current_source, profiles: [{name, api_url, workspace}]}.
+current is the profile a command run here would use (see aveline --help:
+--profile, $AVELINE_PROFILE, .aveline, the default). Keys are never printed.
+Exits 0, or 2 when the config file cannot be read.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			client, err := resolveAPI(true)
+			cfg, err := config.Load()
 			if err != nil {
-				return err
+				return fail(ExitUsage, "config", "%s", err)
 			}
-			ctx, cancel := withTimeout()
-			defer cancel()
-			raw, apiErr := client.Get(ctx, "/api/heartbeat", nil)
-			return handle(raw, apiErr)
+			list := []map[string]string{}
+			for _, n := range cfg.Names() {
+				p := cfg.Profiles[n]
+				list = append(list, map[string]string{"name": n, "api_url": p.APIURL, "workspace": p.Workspace})
+			}
+			out := map[string]any{"ok": true, "default": cfg.Default, "profiles": list}
+			if r, err := config.Resolve(cfg, a.profile, a.cwd, config.Overrides{}); err == nil {
+				out["current"], out["current_source"] = r.Name, string(r.Source)
+			} else {
+				out["current"], out["current_error"] = nil, err.Error()
+			}
+			b, _ := json.Marshal(out)
+			return a.print(b)
 		},
 	}
 }
 
-// withAPIURL adds "api_url" as the first key of a successful JSON object
-// response, so whoami and login show which instance answered.
-func withAPIURL(raw []byte, apiErr *api.Error, url string) []byte {
-	if apiErr != nil || len(raw) < 2 || raw[0] != '{' {
-		return raw
-	}
-	quoted, _ := json.Marshal(url)
-	rest := bytes.TrimSpace(raw[1:])
-	out := append([]byte(`{"api_url":`), quoted...)
-	if len(rest) > 0 && rest[0] != '}' {
-		out = append(out, ',')
-	}
-	return append(out, rest...)
-}
-
-// isTerminal reports whether stdin is an interactive terminal (so a
-// prompt can be answered), not a pipe or file. A variable for tests.
-var isTerminal = func() bool {
-	info, err := os.Stdin.Stat()
-	return err == nil && info.Mode()&os.ModeCharDevice != 0
-}
-
-// stdinScanner reads prompts' answers; a variable for tests.
-var stdinScanner = bufio.NewScanner(os.Stdin)
-
-// readLine reads one trimmed line from stdin ("" at end of input).
-func readLine() string {
-	if stdinScanner.Scan() {
-		return strings.TrimSpace(stdinScanner.Text())
+func firstNonEmpty(vs ...string) string {
+	for _, v := range vs {
+		if v != "" {
+			return v
+		}
 	}
 	return ""
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "..."
 }
