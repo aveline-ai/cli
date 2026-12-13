@@ -104,13 +104,14 @@ func (f *fake) lastJSON() map[string]any {
 func home(t *testing.T, f *fake) string {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
-	for _, k := range []string{"AVELINE_PROFILE", "AVELINE_API_URL", "AVELINE_WORKSPACE", "AVELINE_TOKEN"} {
+	for _, k := range []string{"AVELINE_CONFIG_DIR", "AVELINE_PROFILE", "AVELINE_API_URL", "AVELINE_WORKSPACE", "AVELINE_TOKEN"} {
 		t.Setenv(k, "")
 	}
 	if f != nil {
-		require.NoError(t, config.Save(config.Config{Default: "acme", Profiles: map[string]config.Profile{
+		_, err := config.Save(config.Config{Default: "acme", Profiles: map[string]config.Profile{
 			"acme": {APIURL: f.srv.URL, Workspace: "acme", Token: testKey},
-		}}))
+		}})
+		require.NoError(t, err)
 	}
 	api.Retries = []time.Duration{time.Millisecond, time.Millisecond}
 	WaitPoll = 0
@@ -220,6 +221,35 @@ func TestLoginChecksAndSavesAProfile(t *testing.T) {
 	assert.NotContains(t, r.stdout, testKey)
 }
 
+// A v2 login over the old CLI's (0.x) config.toml keeps the old file
+// (moved aside, byte for byte, 0600), says so in one line on stderr, and
+// never prints the old file's key.
+func TestLoginKeepsTheOldCLIsConfig(t *testing.T) {
+	f := newFake(t)
+	f.on("GET /whoami", 200, `{"ok":true,"agent":{"id":null,"name":"Deployer","kind":"deployer"},"workspace":{"id":1,"slug":"acme"}}`)
+	dir := home(t, nil)
+	old := []byte("api_url = \"https://old.example\"\ntoken = \"avl_oldsecretkey\"\nworkspace = \"mine\"\n")
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "aveline"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "aveline", "config.toml"), old, 0o644))
+
+	r := runIn(t, "", testKey+"\n", "login", "--api-url", f.srv.URL, "--workspace", "acme")
+	require.Equal(t, 0, r.code, r.stderr)
+	kept := filepath.Join(dir, "aveline", config.OldName)
+	assert.Equal(t, "aveline: the old aveline CLI's (0.x) settings were kept in "+kept+"; this CLI writes its own config.toml.\n", r.stderr)
+	assert.NotContains(t, r.stderr+r.stdout, "avl_oldsecretkey")
+	got, err := os.ReadFile(kept)
+	require.NoError(t, err)
+	assert.Equal(t, old, got)
+	cfg, err := config.Load()
+	require.NoError(t, err)
+	assert.Equal(t, "acme", cfg.Default)
+
+	// A second login rewrites the v2 file in place and says nothing.
+	r = runIn(t, "", testKey+"\n", "login", "--api-url", f.srv.URL, "--workspace", "acme", "--profile", "two")
+	require.Equal(t, 0, r.code, r.stderr)
+	assert.Empty(t, r.stderr)
+}
+
 func TestLoginSavesNothingWhenTheKeyIsNotThisWorkspaces(t *testing.T) {
 	f := newFake(t) // whoami: 404
 	home(t, nil)
@@ -241,7 +271,8 @@ func TestLoginRefusesABadKeyAndHTTPElsewhere(t *testing.T) {
 func TestNoProfileAndNoKey(t *testing.T) {
 	home(t, nil)
 	assert.Equal(t, ExitUsage, run(t, "whoami").code)
-	require.NoError(t, config.Save(config.Config{Default: "x", Profiles: map[string]config.Profile{"x": {APIURL: "https://a.example", Workspace: "acme"}}}))
+	_, err := config.Save(config.Config{Default: "x", Profiles: map[string]config.Profile{"x": {APIURL: "https://a.example", Workspace: "acme"}}})
+	require.NoError(t, err)
 	r := run(t, "whoami")
 	assert.Equal(t, ExitNoKey, r.code)
 	assert.Equal(t, "no_key", errCode(t, r))

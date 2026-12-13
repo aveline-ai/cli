@@ -31,8 +31,10 @@ an Aveline (GET /api/heartbeat, which also says the oldest CLI it accepts)
 and that the key is this workspace's (whoami). Nothing is saved if either
 fails. The first profile saved becomes the default (--default makes this
 one the default). The config file is ~/.config/aveline/config.toml
-($XDG_CONFIG_HOME/aveline), mode 0600. A new key starts its profile's
-wait cursor afresh.
+($XDG_CONFIG_HOME/aveline; $AVELINE_CONFIG_DIR overrides the folder),
+mode 0600. A file there in the old CLI's (0.x) format is never
+overwritten: it is moved to config.v0.toml beside it, and one line on
+stderr says so. A new key starts its profile's wait cursor afresh.
 
 Prints whoami's answer and {profile}. Exits 2 (usage), 4 (the key is not
 this workspace's, or the workspace is not there), 6 (network), 9 (this
@@ -88,7 +90,7 @@ CLI is too old for the server).`,
 			if cfg.Default == "" || makeDefault {
 				cfg.Default = name
 			}
-			if err := config.Save(cfg); err != nil {
+			if err := a.save(cfg); err != nil {
 				return fail(ExitOther, "config", "%s", err)
 			}
 			_ = config.WriteState("cursor", name, "")
@@ -121,7 +123,7 @@ Prints {ok, profile}. Exits 2 when there is no such profile.`,
 			if cfg.Default == r.Name {
 				cfg.Default = ""
 			}
-			if err := config.Save(cfg); err != nil {
+			if err := a.save(cfg); err != nil {
 				return fail(ExitOther, "config", "%s", err)
 			}
 			_ = config.WriteState("cursor", r.Name, "")
@@ -214,4 +216,14 @@ func firstNonEmpty(vs ...string) string {
 		}
 	}
 	return ""
+}
+
+// save writes the config, and says in one line on stderr where an old
+// CLI's file went if it had to be moved aside (never its contents).
+func (a *app) save(cfg config.Config) error {
+	kept, err := config.Save(cfg)
+	if kept != "" {
+		fmt.Fprintf(a.stderr, "aveline: the old aveline CLI's (0.x) settings were kept in %s; this CLI writes its own config.toml.\n", kept)
+	}
+	return err
 }

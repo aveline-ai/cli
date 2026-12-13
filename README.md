@@ -27,7 +27,9 @@ is this workspace's (`whoami`) before saving anything.
 
 ## Profiles and the `.aveline` file
 
-`~/.config/aveline/config.toml` (`$XDG_CONFIG_HOME/aveline`), mode 0600:
+`~/.config/aveline/config.toml` (`$XDG_CONFIG_HOME/aveline`; set
+`$AVELINE_CONFIG_DIR` to use another folder, for example to keep this
+CLI apart from the old one on purpose), mode 0600:
 
 ```toml
 default = "acme"
@@ -61,6 +63,15 @@ profile's fields one by one (CI can run on the environment alone).
 `aveline profiles` lists them (never their keys) and says which one this
 directory uses. Each profile keeps its own `wait` cursor under
 `~/.config/aveline/state/`.
+
+**The old CLI (0.x, for Aveline v1) uses the same file in another
+format** (top-level `api_url`, `token`, `workspace`; no `[profiles]`).
+This CLI never overwrites it: the first time it saves (`login`,
+`logout`), it moves that file to `config.v0.toml` beside it (mode 0600;
+`config.v0.1.toml` and so on if that name is taken), and says so in one
+line on stderr. Point the old CLI at the kept file, or give each CLI its
+own folder with `$AVELINE_CONFIG_DIR` (it holds the config and the
+`state/` folder).
 
 ## Commands
 
