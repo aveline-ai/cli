@@ -1,9 +1,10 @@
 // Package config holds the CLI's profiles, the per-repo pointer and
 // the small state files (cursors, handshake notes).
 //
-// The config file is $XDG_CONFIG_HOME/aveline/config.toml, else
-// ~/.config/aveline/config.toml, written with mode 0600 (it holds agent
-// keys):
+// The config file is config.toml in the CLI's folder: $AVELINE_CONFIG_DIR
+// when set (to keep two CLIs, or two setups, apart on purpose), else
+// $XDG_CONFIG_HOME/aveline, else ~/.config/aveline. It is written with
+// mode 0600 (it holds agent keys):
 //
 //	default = "acme"
 //
@@ -31,6 +32,11 @@
 // Then --api-url / $AVELINE_API_URL, --workspace / $AVELINE_WORKSPACE and
 // $AVELINE_TOKEN override that profile's fields one by one (so CI can run
 // with the environment alone, no file at all).
+//
+// The old CLI (0.x, for Aveline v1) uses the same path in another format
+// (top-level api_url, token and workspace; no [profiles]). Save never
+// overwrites such a file: it moves it aside first, to config.v0.toml in
+// the same folder (mode 0600), so the old CLI's address and key are kept.
 package config
 
 import (
@@ -75,8 +81,12 @@ var profileName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,39}$`)
 // ValidProfileName says whether a name may name a profile.
 func ValidProfileName(name string) bool { return profileName.MatchString(name) }
 
-// Dir is the CLI's config directory.
+// Dir is the CLI's config directory: $AVELINE_CONFIG_DIR, else
+// $XDG_CONFIG_HOME/aveline, else ~/.config/aveline.
 func Dir() (string, error) {
+	if d := os.Getenv("AVELINE_CONFIG_DIR"); d != "" {
+		return d, nil
+	}
 	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
 		return filepath.Join(xdg, "aveline"), nil
 	}
@@ -119,31 +129,92 @@ func Load() (Config, error) {
 	return c, nil
 }
 
-// Save writes the config file, mode 0600, its directory 0700.
-func Save(c Config) error {
+// OldName is the file a 0.x CLI's config is moved to, beside config.toml.
+const OldName = "config.v0.toml"
+
+// Save writes the config file, mode 0600, its directory 0700. When the
+// file there is the old CLI's (IsOldFormat), it is first moved aside,
+// unread beyond its keys' names, and its new path is returned (else "");
+// the caller says so in one line.
+func Save(c Config) (keptOld string, err error) {
 	p, err := Path()
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		return fmt.Errorf("creating config dir: %w", err)
+		return "", fmt.Errorf("creating config dir: %w", err)
+	}
+	keptOld, err = keepOld(p)
+	if err != nil {
+		return "", err
 	}
 	tmp := p + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
-		return fmt.Errorf("opening %s: %w", tmp, err)
+		return keptOld, fmt.Errorf("opening %s: %w", tmp, err)
 	}
 	if err := toml.NewEncoder(f).Encode(c); err != nil {
 		f.Close()
-		return fmt.Errorf("encoding config: %w", err)
+		return keptOld, fmt.Errorf("encoding config: %w", err)
 	}
 	if err := f.Close(); err != nil {
-		return err
+		return keptOld, err
 	}
 	if err := os.Chmod(tmp, 0o600); err != nil {
-		return err
+		return keptOld, err
 	}
-	return os.Rename(tmp, p)
+	return keptOld, os.Rename(tmp, p)
+}
+
+// keepOld moves an old CLI's file at p aside (config.v0.toml, or
+// config.v0.N.toml when that is taken: never over another file), mode
+// 0600. The path it went to, or "" when p is missing or not the old
+// CLI's.
+func keepOld(p string) (string, error) {
+	data, err := os.ReadFile(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("reading %s: %w", p, err)
+	}
+	if !IsOldFormat(data) {
+		return "", nil
+	}
+	dir := filepath.Dir(p)
+	dest := filepath.Join(dir, OldName)
+	for n := 1; ; n++ {
+		if _, err := os.Lstat(dest); errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		dest = filepath.Join(dir, fmt.Sprintf("config.v0.%d.toml", n))
+	}
+	if err := os.Rename(p, dest); err != nil {
+		return "", fmt.Errorf("keeping the old CLI's config: %w", err)
+	}
+	if err := os.Chmod(dest, 0o600); err != nil {
+		return dest, err
+	}
+	return dest, nil
+}
+
+// IsOldFormat says whether a config file is the 0.x CLI's: no
+// [profiles] table, and at least one of its top-level keys (api_url,
+// token, workspace).
+func IsOldFormat(data []byte) bool {
+	var raw map[string]any
+	if err := toml.Unmarshal(data, &raw); err != nil {
+		return false
+	}
+	if _, ok := raw["profiles"]; ok {
+		return false
+	}
+	for _, k := range []string{"api_url", "token", "workspace"} {
+		if _, ok := raw[k]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 // Names lists the saved profiles, sorted.
