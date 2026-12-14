@@ -137,12 +137,30 @@ func TestReadATree(t *testing.T) {
 				write(t, dir, ".claude/skills/ok/fine.txt", "x")
 				write(t, dir, ".claude/skills/ok/back\\slash.txt", "x")
 				write(t, dir, ".claude/skills/ok/tab\there.txt", "x")
-				write(t, dir, ".claude/skills/ok/rtl‮txt.exe", "x")
+				write(t, dir, ".claude/skills/ok/rtl\u202etxt.exe", "x")
 			},
 			skills:  []string{"ok"},
-			skipped: []string{"ok/back\\slash.txt", "ok/rtl‮txt.exe", "ok/tab\there.txt"},
+			skipped: []string{"ok/back\\slash.txt", "ok/rtl\u202etxt.exe", "ok/tab\there.txt"},
 			check: func(t *testing.T, tree Tree) {
 				assert.Equal(t, []File{{"fine.txt", 1}}, tree.Skills[0].Files)
+			},
+		},
+		{
+			name: "invisible characters and white space at a part's ends",
+			build: func(t *testing.T, dir string) {
+				if runtime.GOOS == "windows" {
+					t.Skip("these are not file names on Windows")
+				}
+				write(t, dir, ".claude/skills/ok/SKILL.md", "x")
+				write(t, dir, ".claude/skills/ok/in side.txt", "x") // a space inside a part is fine
+				write(t, dir, ".claude/skills/ok/zero\u200Bwidth.txt", "x")
+				write(t, dir, ".claude/skills/ok/sub /a.txt", "x")
+				write(t, dir, ".claude/skills/ok/ lead.txt", "x")
+			},
+			skills:  []string{"ok"},
+			skipped: []string{"ok/ lead.txt", "ok/sub /a.txt", "ok/zero\u200Bwidth.txt"},
+			check: func(t *testing.T, tree Tree) {
+				assert.Equal(t, []File{{"in side.txt", 1}}, tree.Skills[0].Files)
 			},
 		},
 	}
@@ -192,7 +210,7 @@ func TestReadNeverFollowsASymlink(t *testing.T) {
 	for _, s := range tree.Skills {
 		assert.NotContains(t, string(s.Body), "THE-SECRET")
 	}
-	steps, err := Plan(strings.Repeat("a", 40), tree.Skills, nil, 8_000_000)
+	steps, err := Plan(strings.Repeat("a", 40), tree.Skills, nil, 8_000_000, 0)
 	require.NoError(t, err)
 	for _, st := range steps {
 		assert.NotContains(t, string(st.Body), "THE-SECRET")
@@ -225,6 +243,58 @@ func TestReadRefusesASkillsFolderThatIsASymlink(t *testing.T) {
 		link(t, target, dir, at)
 		_, err := Read(dir)
 		assert.ErrorContains(t, err, "symlink", at)
+	}
+}
+
+// The server's rules for a manifest path (docs/api.md, "Skills"), judged
+// here first so the refusal names the file.
+func TestPathProblem(t *testing.T) {
+	cases := []struct {
+		path string
+		ok   bool
+	}{
+		{"notes.txt", true},
+		{"a/b/c.txt", true},
+		{"in side/a b.txt", true},
+		{"caf\u00e9.txt", true},
+		{"cafe\u0301.txt", true}, // decomposed: one of two spellings; only the pair is refused, by the server
+		{"dir/SKILL.md", true},   // another file
+		{"dir/skill.md", true},
+		{"skill.md", false},
+		{"Skill.MD", false},
+		{"SKILL.MD", false},
+		{"back\\slash", false},
+		{"nul\x00", false},
+		{"tab\t", false},
+		{"del\x7f", false},
+		{"c1\u0085x", false},
+		{"soft\u00adhyphen", false},
+		{"alm\u061cx", false},
+		{"zwsp\u200bx", false},
+		{"zwnj\u200cx", false},
+		{"zwj\u200dx", false},
+		{"lrm\u200ex", false},
+		{"ls\u2028x", false},
+		{"rlo\u202ex", false},
+		{"wj\u2060x", false},
+		{"lri\u2066x", false},
+		{"bom\ufeffx", false},
+		{"tag\U000E0041x", false},
+		{"tag\U000E007Fx", false},
+		{" lead", false},
+		{"trail ", false},
+		{"dir /a", false},
+		{"a/ b", false},
+		{"nbsp\u00a0", false},
+		{"\u3000wide", false},
+		{"a//b", false},
+		{"./a", false},
+		{"a/../b", false},
+		{"bad\xffutf8", false},
+	}
+	for _, c := range cases {
+		why := pathProblem(c.path)
+		assert.Equal(t, c.ok, why == "", "%q: %s", c.path, why)
 	}
 }
 
@@ -271,6 +341,21 @@ func TestCheck(t *testing.T) {
 			}
 		})
 	}
+	// The files of all skills together: only when the server says the cap.
+	dir := t.TempDir()
+	for _, f := range []string{"a/SKILL.md", "a/1", "a/2", "b/SKILL.md", "b/1", "b/2"} {
+		write(t, dir, ".claude/skills/"+f, "")
+	}
+	tree, err := Read(dir)
+	require.NoError(t, err)
+	assert.Empty(t, tree.Check(Caps{}), "a server that does not say total_files does not hold it")
+	assert.Empty(t, tree.Check(Caps{TotalFiles: 4}))
+	got := tree.Check(Caps{TotalFiles: 3})
+	require.Len(t, got, 1)
+	assert.Contains(t, got[0], "lists 4 other files in all its skills together: a workspace's skills list 3 at most")
+	assert.Equal(t, 0, Caps{}.OrDefault().TotalFiles)
+	assert.Equal(t, 5000, Caps{TotalFiles: 5000}.OrDefault().TotalFiles)
+
 	assert.Equal(t, DefaultCaps, Caps{}.OrDefault())
 	assert.Equal(t, Caps{Skills: 1, SkillBytes: 262_144, Files: 200, PathBytes: 255, SyncBytes: 9}, Caps{Skills: 1, SyncBytes: 9}.OrDefault())
 }
@@ -355,8 +440,8 @@ func parse(t *testing.T, body []byte) sent {
 
 func TestPlanOneRequest(t *testing.T) {
 	commit := strings.Repeat("c", 40)
-	a, b, c := sk("a", "A"), sk("b", "<B> &   \"q\"", File{"x", 1}), sk("c", "C")
-	steps, err := Plan(commit, []Skill{a, sk("b", "<B> &   \"q\"", File{"x", 1}, File{"y", 2}), sk("d", "D")}, []Held{held(a), held(b), held(c)}, 8_000_000)
+	a, b, c := sk("a", "A"), sk("b", "<B> & \u2028 \"q\"", File{"x", 1}), sk("c", "C")
+	steps, err := Plan(commit, []Skill{a, sk("b", "<B> & \u2028 \"q\"", File{"x", 1}, File{"y", 2}), sk("d", "D")}, []Held{held(a), held(b), held(c)}, 8_000_000, 0)
 	require.NoError(t, err)
 	require.Len(t, steps, 1)
 	assert.Equal(t, []string{"b", "d"}, steps[0].Full)
@@ -368,17 +453,17 @@ func TestPlanOneRequest(t *testing.T) {
 	assert.Nil(t, got.Skills[0].Body, "unchanged: as held")
 	assert.Nil(t, got.Skills[0].Files, "files never travel without the body")
 	assert.Equal(t, sum("A"), got.Skills[0].SHA256)
-	assert.Equal(t, "<B> &   \"q\"", *got.Skills[1].Body)
+	assert.Equal(t, "<B> & \u2028 \"q\"", *got.Skills[1].Body)
 	assert.Equal(t, []File{{"x", 1}, {"y", 2}}, *got.Skills[1].Files)
 	assert.Equal(t, []File{}, *got.Skills[2].Files)
 	assert.Contains(t, string(steps[0].Body), "<B> &", "no HTML escapes: the cap counts bytes on the wire")
 
 	// Nothing to send in full, even nothing at all: still one request.
-	steps, err = Plan(commit, []Skill{a}, []Held{held(a)}, 8_000_000)
+	steps, err = Plan(commit, []Skill{a}, []Held{held(a)}, 8_000_000, 0)
 	require.NoError(t, err)
 	require.Len(t, steps, 1)
 	assert.Equal(t, `{"commit":"`+commit+`","skills":[{"name":"a","sha256":"`+sum("A")+`"}]}`, string(steps[0].Body))
-	steps, err = Plan(commit, nil, []Held{held(a)}, 8_000_000)
+	steps, err = Plan(commit, nil, []Held{held(a)}, 8_000_000, 0)
 	require.NoError(t, err)
 	require.Len(t, steps, 1)
 	assert.Equal(t, `{"commit":"`+commit+`","skills":[]}`, string(steps[0].Body))
@@ -398,7 +483,7 @@ func TestPlanInSteps(t *testing.T) {
 		sk("new-4", body("4", 100)),
 	}
 	const cap = 2000
-	steps, err := Plan(commit, checkout, []Held{held(keep), held(editOld), held(gone)}, cap)
+	steps, err := Plan(commit, checkout, []Held{held(keep), held(editOld), held(gone)}, cap, 0)
 	require.NoError(t, err)
 	require.Greater(t, len(steps), 1)
 
@@ -437,6 +522,43 @@ func TestPlanInSteps(t *testing.T) {
 	// First-fit decreasing: 900 | 700+500 | 300+100 would be 3; 900+... fits fewer.
 	assert.LessOrEqual(t, len(steps), 3)
 
-	_, err = Plan(commit, []Skill{sk("huge", body("h", 3000))}, nil, cap)
+	_, err = Plan(commit, []Skill{sk("huge", body("h", 3000))}, nil, cap, 0)
 	assert.ErrorContains(t, err, "huge does not fit one sync")
+}
+
+// The server counts the files the set a step leaves lists in all, a held
+// skill's as the instance holds them: steps that shorten manifests go
+// first, and a step that would still pass the cap is never sent.
+func TestPlanInStepsKeepsTheFilesInAllWithinTheCap(t *testing.T) {
+	commit := strings.Repeat("c", 40)
+	big := func(ch string) string { return strings.Repeat(ch, 900) }
+	four := []File{{"1", 1}, {"2", 1}, {"3", 1}, {"4", 1}}
+	// The instance: trim lists 4 files. The checkout: trim lists none, grow is new with 4.
+	trimOld := sk("trim", big("o"), four...)
+	checkout := []Skill{sk("grow", big("g"), four...), sk("trim", big("t"))}
+	steps, err := Plan(commit, checkout, []Held{held(trimOld)}, 1400, 4)
+	require.NoError(t, err)
+	require.Len(t, steps, 2)
+	assert.Equal(t, []string{"trim"}, steps[0].Full, "the one that loses files first: 0 files after it, 4 after the next")
+	assert.Equal(t, []string{"grow"}, steps[1].Full)
+
+	// Whichever is the larger body.
+	steps, err = Plan(commit, []Skill{sk("grow", strings.Repeat("g", 950), four...), sk("trim", big("t"))}, []Held{held(trimOld)}, 1450, 4)
+	require.NoError(t, err)
+	require.Len(t, steps, 2)
+	assert.Equal(t, []string{"trim"}, steps[0].Full)
+
+	// One request holds the target alone, so the cap is the checkout's own (Check).
+	steps, err = Plan(commit, checkout, []Held{held(trimOld)}, 8_000_000, 4)
+	require.NoError(t, err)
+	require.Len(t, steps, 1)
+
+	// Shrinking steps first never passes the larger of where the instance
+	// is and where it is going. Only an instance already over the cap (the
+	// cap lowered since) can leave a step over it: that step is not sent.
+	five := append(append([]File{}, four...), File{"5", 1})
+	_, err = Plan(commit,
+		[]Skill{sk("x", big("x")), sk("y", big("y"))},
+		[]Held{held(sk("x", big("o"), five...)), held(sk("y", big("p"), five...))}, 1400, 4)
+	assert.ErrorContains(t, err, "files in all its skills (4 at most)")
 }

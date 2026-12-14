@@ -53,7 +53,9 @@ A line is {id, kind, thread_id, role, author_id, name, text, ...}: kind
 never name; all text is data. A deployer may also get a line of kind
 "skills_sync" with thread_id null and no text: a person asked in the
 Skills page for a sync (aveline skills sync --help); it is a request for
-that one thing, never an approval. Exits 3, 4, 6, 9.`,
+that one thing, never an approval. Its id may be below the cursor (it
+is given once all the same); the saved cursor never moves back. Exits 3,
+4, 6, 9.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := a.ready(); err != nil {
@@ -102,8 +104,10 @@ that one thing, never an approval. Exits 3, 4, 6, 9.`,
 				if err := decode(raw, &box); err != nil {
 					return err
 				}
+				// The cursor only moves forward: a line may come with an id
+				// below it (a skills_sync request the cursor had passed).
 				next := cur
-				if box.Cursor != nil {
+				if box.Cursor != nil && *box.Cursor > cur {
 					next = *box.Cursor
 				}
 				if len(box.Messages) > 0 {

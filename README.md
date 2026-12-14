@@ -114,7 +114,9 @@ git repository holding the working directory, and stamp the sync with
 * send an empty set, which removes every skill from the page: `--empty`
   (and `--empty` is refused when the checkout has skills);
 * pass over a folder that is no skill (a name that is not `a-z0-9-`, no
-  `SKILL.md`), a symlink, or a file whose name the server refuses:
+  `SKILL.md`), a symlink, or a file whose name the server refuses (a
+  backslash, a control or invisible character, white space at an end of
+  a part, `skill.md` in another letter case beside `SKILL.md`):
   `--skip-invalid` (they are listed in `skipped` either way).
 
 Only `SKILL.md`'s bytes ever leave the machine; every other file is sent
@@ -126,7 +128,9 @@ anything is sent. One request, unless the skills to send exceed the cap
 on one body (8 MB): then several, each naming what the instance already
 holds by hash plus some more in full, so nothing the checkout holds is
 removed on the way and the last request leaves exactly the checkout's
-set. A person pressing Sync in the page reaches `aveline wait` as a line
+set. The `sync` printed is the last request's record; its `requested`
+(the request a person made in the page, which the server records on the
+first) is carried onto it, so the deployer sees who asked. A person pressing Sync in the page reaches `aveline wait` as a line
 of kind `skills_sync` with `thread_id: null`.
 
 Skills need a server that has them (Aveline v2 with the Skills doors);

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aveline-ai/cli/internal/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -614,6 +615,7 @@ func TestSkillsSyncInSteps(t *testing.T) {
 		files[".claude/skills/"+n+"/SKILL.md"] = want[n]
 	}
 	s.hold("keep", "kept as it is").hold("edit-a", "old a").hold("edit-b", "old b").hold("dropped", "x")
+	s.pending = `{"by":{"id":"u1","name":"ada"},"role":"member","at_ms":5}`
 	dir, _ := checkoutOf(t, files)
 
 	r := runIn(t, dir, "", "skills", "sync", "--dry-run")
@@ -666,6 +668,11 @@ func TestSkillsSyncInSteps(t *testing.T) {
 	assert.Equal(t, []any{"dropped"}, out["removed"])
 	assert.Equal(t, float64(1), out["unchanged"])
 	assert.Equal(t, float64(len(s.posts)), out["sync"].(map[string]any)["id"], "the last request's sync")
+	// The server records the request on the first request's sync only: the
+	// printed sync is the last one's, carrying who asked.
+	assert.Contains(t, s.lastSync, `"requested":null`)
+	assert.Equal(t, map[string]any{"by": map[string]any{"id": "u1", "name": "ada"}, "role": "member", "at_ms": float64(5)}, out["sync"].(map[string]any)["requested"])
+	assert.Regexp(t, `^\{"ok":true,"sync":\{"id":\d+,"commit":"[0-9a-f]{40}","at_ms":1,"added":\d+,"changed":0,"removed":0,"unchanged":\d+,"by":\{"kind":"agent"\},"requested":\{"by":\{"id":"u1","name":"ada"\},"role":"member","at_ms":5\}\},"added":`, r.stdout, "its other keys as the server wrote them, in its order")
 	assert.Equal(t, 0, runIn(t, dir, "", "skills", "status").code)
 	_ = f
 
@@ -761,15 +768,27 @@ func TestSkillsRefusalsKeepTheirExitCodes(t *testing.T) {
 		assert.Equal(t, c.code, errCode(t, r))
 	}
 
-	// The server's "too big" for a body within its cap: say what that is.
-	f := newFake(t).on("GET /skills", 200, held).on("POST /skills/sync", 422, `{"ok":false,"error":{"code":"validation_failed","message":"A sync is 8 MB at most: send fewer changed skills at once."}}`)
-	home(t, f)
-	quoted, _ := checkoutOf(t, map[string]string{".claude/skills/quotes/SKILL.md": strings.Repeat("\"\n", 50), ".claude/skills/plain/SKILL.md": "plain"})
-	r := runIn(t, quoted, "", "skills", "sync")
-	assert.Equal(t, ExitRefused, r.code)
-	assert.Equal(t, "validation_failed", errCode(t, r))
-	assert.Contains(t, r.stderr, "within the server's 8000000")
-	assert.Contains(t, r.stderr, "quotes has the most: 100")
+	// The server's refusals by their own codes come through as they are:
+	// too big (the body, or its JSON's memory), and a manifest it refuses
+	// that this CLI cannot judge (two spellings of one name, after NFC).
+	var f *fake
+	var r result
+	for _, c := range []struct{ code, message string }{
+		{"sync_too_big", "A sync is 8 MB at most: send fewer changed skills at once."},
+		{"sync_too_big", "A sync's JSON takes more memory to read than the server allows: send fewer changed skills at once."},
+		{"validation_failed", "deploy: a file is listed twice."},
+		{"validation_failed", "A workspace's skills list 5,000 files at most in all."},
+	} {
+		f = newFake(t).on("GET /skills", 200, held).on("POST /skills/sync", 422, fmt.Sprintf(`{"ok":false,"error":{"code":%q,"message":%q}}`, c.code, c.message))
+		home(t, f)
+		dir, _ := checkoutOf(t, threeSkills)
+		r = runIn(t, dir, "", "skills", "sync")
+		assert.Equal(t, ExitRefused, r.code, c.message)
+		assert.Empty(t, r.stdout)
+		assert.Equal(t, c.code, errCode(t, r))
+		assert.Equal(t, fmt.Sprintf(`{"ok":false,"error":{"code":%q,"message":%q}}`, c.code, c.message)+"\n", r.stderr, "the server's envelope and nothing else")
+		assert.Equal(t, 1, f.sends("POST /skills/sync"), "not tried again")
+	}
 
 	// An instance from before Skills has no such door.
 	f = newFake(t)
@@ -819,4 +838,140 @@ func TestSkillsHelpSaysTheRule(t *testing.T) {
 	}
 	assert.Contains(t, run(t, "skills", "status", "--help").stdout, "17")
 	assert.Contains(t, run(t, "--help").stdout, "skills")
+}
+
+func TestWithRequested(t *testing.T) {
+	ask := json.RawMessage(`{"role":"owner"}`)
+	for _, c := range []struct {
+		name            string
+		sync, requested string
+		want            string
+	}{
+		{"nobody asked", `{"id":2,"requested":null}`, "", `{"id":2,"requested":null}`},
+		{"the last sync has its own", `{"id":2,"requested":{"role":"member"}}`, `{"role":"owner"}`, `{"id":2,"requested":{"role":"member"}}`},
+		{"carried from an earlier request", `{"id":2,"by":{"k":"<a>"},"requested":null,"z":[1, 2]}`, `{"role":"owner"}`, `{"id":2,"by":{"k":"<a>"},"requested":{"role":"owner"},"z":[1,2]}`},
+		{"a sync that does not say", `{"id":2}`, `{"role":"owner"}`, `{"id":2,"requested":{"role":"owner"}}`},
+		{"no sync", ``, `{"role":"owner"}`, `null`},
+		{"not an object: left as it is", `[1]`, `{"role":"owner"}`, `[1]`},
+	} {
+		var req json.RawMessage
+		if c.requested != "" {
+			req = ask
+		}
+		assert.Equal(t, c.want, string(withRequested(json.RawMessage(c.sync), req)), c.name)
+	}
+}
+
+// A stepped sync is held to the files in all too: the caps travel with
+// the plan, and an older server that does not say total_files holds none.
+func TestSkillsTotalFiles(t *testing.T) {
+	files := map[string]string{}
+	for _, n := range []string{"a", "b"} {
+		files[".claude/skills/"+n+"/SKILL.md"] = n
+		for i := 0; i < 3; i++ {
+			files[fmt.Sprintf(".claude/skills/%s/f%d.txt", n, i)] = "x"
+		}
+	}
+	f, s := simFake(t)
+	dir, _ := checkoutOf(t, files)
+	s.caps = `"skills":200,"skill_bytes":262144,"files":200,"total_files":5,"path_bytes":255`
+	for _, args := range [][]string{{"skills", "sync"}, {"skills", "sync", "--skip-invalid"}, {"skills", "sync", "--dry-run"}, {"skills", "status"}} {
+		r := runIn(t, dir, "", args...)
+		assert.Equal(t, ExitUsage, r.code, "%v", args)
+		assert.Equal(t, "skills_invalid", errCode(t, r))
+		assert.Contains(t, r.stderr, "lists 6 other files in all its skills together: a workspace's skills list 5 at most")
+	}
+	assert.Equal(t, 0, f.sends("POST /skills/sync"))
+
+	s.caps = `"skills":200,"skill_bytes":262144,"files":200,"total_files":6,"path_bytes":255`
+	require.Equal(t, 0, runIn(t, dir, "", "skills", "sync").code)
+	s.skills = map[string]simSkill{}
+	s.caps = `"skills":200,"skill_bytes":262144,"files":200,"path_bytes":255` // a server from before the cap
+	require.Equal(t, 0, runIn(t, dir, "", "skills", "sync").code)
+}
+
+// What the server's tightened path rules refuse is said here first, by
+// file: left out with --skip-invalid, like any other file it would refuse.
+func TestSkillsSyncFilesTheServerWouldRefuse(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("these are not file names on Windows")
+	}
+	f, s := simFake(t)
+	dir, _ := checkoutOf(t, map[string]string{
+		".claude/skills/a/SKILL.md":            "a",
+		".claude/skills/a/fine name.txt":       "x",
+		".claude/skills/a/zero\u200bwidth.txt": "x",
+		".claude/skills/a/soft\u00adhyphen":    "x",
+		".claude/skills/a/trailing /x.txt":     "x",
+		".claude/skills/a/ leading.txt":        "x",
+		".claude/skills/a/sub/skill.md":        "x", // another file: taken
+	})
+	r := runIn(t, dir, "", "skills", "sync")
+	assert.Equal(t, ExitUsage, r.code)
+	assert.Equal(t, "skills_invalid", errCode(t, r))
+	assert.Contains(t, r.stderr, "a/ leading.txt: a part of its path starts or ends with white space")
+	assert.Contains(t, r.stderr, "invisible character")
+	assert.Equal(t, 0, f.count())
+
+	r = runIn(t, dir, "", "skills", "sync", "--skip-invalid")
+	require.Equal(t, 0, r.code, r.stderr)
+	assert.Len(t, jsonOut(t, r)[0]["skipped"], 4)
+	assert.Equal(t, []simFile{{"fine name.txt", 1}, {"sub/skill.md", 1}}, s.skills["a"].files)
+}
+
+// A file named skill.md in another letter case beside SKILL.md (only a
+// file system that tells them apart holds both).
+func TestSkillsSyncAStraySkillMdInAnotherCase(t *testing.T) {
+	probe := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(probe, "SKILL.md"), nil, 0o644))
+	if _, err := os.Stat(filepath.Join(probe, "skill.md")); err == nil {
+		t.Skip("this file system ignores case: it cannot hold both")
+	}
+	f, s := simFake(t)
+	dir, _ := checkoutOf(t, map[string]string{".claude/skills/a/SKILL.md": "a", ".claude/skills/a/skill.md": "stray", ".claude/skills/a/Skill.MD": "stray"})
+	r := runIn(t, dir, "", "skills", "sync")
+	assert.Equal(t, ExitUsage, r.code)
+	assert.Contains(t, r.stderr, "a/skill.md: SKILL.md in another letter case")
+	assert.Equal(t, 0, f.count())
+	r = runIn(t, dir, "", "skills", "sync", "--skip-invalid")
+	require.Equal(t, 0, r.code, r.stderr)
+	assert.Equal(t, "a", s.skills["a"].body)
+	assert.Empty(t, s.skills["a"].files)
+}
+
+// A request's line can come with an id below the cursor (the cursor had
+// passed it before it was committed): it is printed, and the saved
+// cursor never moves back, whatever the answer's cursor says.
+func TestWaitNeverMovesItsCursorBack(t *testing.T) {
+	line := `{"id":90,"thread_id":null,"thread_title":"","kind":"skills_sync","author":"user","author_id":"u_1","name":"ada","role":"owner","text":"","replies":[],"file_ids":[],"approval":null,"at_ms":1,"ref":null,"agent":null}`
+	f := newFake(t)
+	f.on("GET /inbox", 200, `{"ok":true,"messages":[`+line+`],"cursor":100,"latest_id":100}`)
+	home(t, f)
+	require.NoError(t, config.WriteState("cursor", "acme", "100"))
+	r := run(t, "wait")
+	require.Equal(t, 0, r.code, r.stderr)
+	assert.Equal(t, line+"\n{\"cursor\": 100}\n", r.stdout)
+	assert.Equal(t, "after=100&wait=0", f.last().Query)
+	assert.Equal(t, "100", config.ReadState("cursor", "acme"))
+
+	// With a later message in the same read, the cursor is the later id.
+	f.replies["GET /inbox"] = []reply{{200, `{"ok":true,"messages":[` + line + `,{"id":101,"thread_id":7,"kind":"message"}],"cursor":101,"latest_id":101}`}}
+	r = run(t, "wait")
+	require.Equal(t, 0, r.code, r.stderr)
+	assert.Len(t, jsonOut(t, r), 3)
+	assert.Equal(t, "101", config.ReadState("cursor", "acme"))
+
+	// A server that answered a cursor below the one asked would not drag it back.
+	f.replies["GET /inbox"] = []reply{{200, `{"ok":true,"messages":[` + line + `],"cursor":90,"latest_id":101}`}}
+	r = run(t, "wait")
+	require.Equal(t, 0, r.code, r.stderr)
+	assert.Equal(t, line+"\n{\"cursor\": 101}\n", r.stdout)
+	assert.Equal(t, "101", config.ReadState("cursor", "acme"))
+
+	// Nor would an empty read: the next poll still asks from 101.
+	f.replies["GET /inbox"] = []reply{{200, `{"ok":true,"messages":[],"cursor":5,"latest_id":101}`}, {200, `{"ok":true,"messages":[{"id":102}],"cursor":102,"latest_id":102}`}}
+	r = run(t, "wait")
+	require.Equal(t, 0, r.code, r.stderr)
+	assert.Equal(t, "after=101&wait=0", f.last().Query)
+	assert.Equal(t, "102", config.ReadState("cursor", "acme"))
 }

@@ -120,16 +120,22 @@ from the page. Prints {ok, sync: <the server's record: id, commit, at_ms,
 counts, by, requested>, added: [names], changed: [names], removed:
 [names], unchanged: n, skipped: [{name, why}], requests: n}. A sync that
 changes nothing is still sent: the server records it and it clears a
-pending request.
+pending request; sync.requested is that request (who asked, their role,
+when), or null. When the sync took several requests, sync is the last
+one's record and requested is taken from the request that answered it
+(the server records it on the first).
 
 It refuses, sending nothing (exit 2), when:
   - .claude/skills has uncommitted changes (modified, untracked or
     ignored files there): the commit stamped must be what was sent.
     --allow-dirty sends it anyway (the stamp is then not the whole truth);
   - something there is no skill (a bad name, no SKILL.md, a symlink, a
-    file whose name the server refuses): --skip-invalid leaves those out;
+    file whose name the server refuses: a backslash, a control or
+    invisible character, white space at an end of a part, skill.md in
+    another letter case): --skip-invalid leaves those out;
   - a SKILL.md is not UTF-8, holds a NUL, or anything is over the
-    server's caps (the message names the file);
+    server's caps: a SKILL.md's bytes, a skill's files, the files of
+    all skills together, a path's bytes (the message names the file);
   - the checkout holds no skill at all: --empty says you mean to remove
     every skill from the page (and is refused when there are skills).
 
@@ -180,8 +186,11 @@ builder), 9.
 			if err := co.check(held.Caps); err != nil {
 				return err
 			}
-			capBytes := held.Caps.OrDefault().SyncBytes
-			steps, err := skills.Plan(co.commit, co.tree.Skills, held.Skills, capBytes)
+			plan := func() ([]skills.Step, error) {
+				caps := held.Caps.OrDefault()
+				return skills.Plan(co.commit, co.tree.Skills, held.Skills, caps.SyncBytes, caps.TotalFiles)
+			}
+			steps, err := plan()
 			if err != nil {
 				return fail(ExitUsage, "skills_too_big", "%s", err)
 			}
@@ -202,7 +211,7 @@ builder), 9.
 				return nil
 			}
 
-			var last json.RawMessage
+			var last, requested json.RawMessage
 			added, changed, removed := map[string]bool{}, map[string]bool{}, map[string]bool{}
 			sent, retried := 0, false
 			for i := 0; i < len(steps); i++ {
@@ -216,16 +225,16 @@ builder), 9.
 					if held, err = a.heldSkills(); err != nil {
 						return err
 					}
-					if steps, err = skills.Plan(co.commit, co.tree.Skills, held.Skills, capBytes); err != nil {
+					if err := co.check(held.Caps); err != nil {
+						return err
+					}
+					if steps, err = plan(); err != nil {
 						return fail(ExitUsage, "skills_too_big", "%s", err)
 					}
 					i = -1
 					continue
 				}
 				if e != nil {
-					if e.HTTPStatus == 422 && len(steps[i].Body) <= capBytes && strings.HasPrefix(e.Message, "A sync is") {
-						fmt.Fprintf(a.stderr, "aveline: that request was %d bytes, within the server's %d: the server could not decode it. A SKILL.md that is mostly quotes, backslashes or line ends can do that%s.\n", len(steps[i].Body), capBytes, mostEscaped(co.tree.Skills, steps[i].Full))
-					}
 					if sent > 0 {
 						fmt.Fprintf(a.stderr, "aveline: %d request(s) of this sync had landed before this one failed: the instance holds part of the checkout's skills. Run aveline skills sync again.\n", sent)
 					}
@@ -242,6 +251,9 @@ builder), 9.
 					return err
 				}
 				last = ans.Sync
+				if r := requestedOf(ans.Sync); r != nil {
+					requested = r
+				}
 				for _, n := range ans.Added {
 					added[n] = true
 				}
@@ -264,7 +276,7 @@ builder), 9.
 				}
 			}
 			a.jsonPlain(ordered{
-				{"ok", true}, {"sync", orNull(last)},
+				{"ok", true}, {"sync", withRequested(last, requested)},
 				{"added", names(added)}, {"changed", names(changed)}, {"removed", names(removed)},
 				{"unchanged", len(co.tree.Skills) - len(added) - len(changed)},
 				{"skipped", co.skipped()}, {"requests", sent},
@@ -278,25 +290,6 @@ builder), 9.
 	c.Flags().BoolVar(&skipInvalid, "skip-invalid", false, "Leave out what is no skill (see skipped) instead of refusing.")
 	c.Flags().BoolVar(&empty, "empty", false, "The checkout holds no skill and every skill is to be removed from the page.")
 	return c
-}
-
-// mostEscaped names, of the skills a request carried in full, the one
-// JSON's escapes lengthen most (" (here: NAME, N escapes)"), or "".
-func mostEscaped(all []skills.Skill, full []string) string {
-	in := map[string]bool{}
-	for _, n := range full {
-		in[n] = true
-	}
-	name, most := "", 0
-	for _, s := range all {
-		if n := skills.Escapes(s); in[s.Name] && n > most {
-			name, most = s.Name, n
-		}
-	}
-	if name == "" {
-		return ""
-	}
-	return fmt.Sprintf(" (of the skills it carried, %s has the most: %d)", name, most)
 }
 
 // checkout is the skills of one directory of a git repository.
@@ -420,6 +413,62 @@ func dirtyPaths(dir string) ([]string, error) {
 	}
 	sort.Strings(paths)
 	return paths, nil
+}
+
+// requestedOf is a sync's `requested` when it is one (not null, not
+// missing): the request for a sync that this sync answered.
+func requestedOf(sync json.RawMessage) json.RawMessage {
+	var s struct {
+		Requested json.RawMessage `json:"requested"`
+	}
+	if json.Unmarshal(sync, &s) != nil || len(s.Requested) == 0 || string(bytes.TrimSpace(s.Requested)) == "null" {
+		return nil
+	}
+	return s.Requested
+}
+
+// withRequested is the sync with `requested` set to this request, its
+// other keys as the server wrote them, in its order. A sync sent in
+// several requests is answered by the last one's record, but the server
+// records the request on the first: the deployer still sees who asked.
+func withRequested(sync, requested json.RawMessage) json.RawMessage {
+	if len(bytes.TrimSpace(sync)) == 0 {
+		return json.RawMessage("null")
+	}
+	if requested == nil || requestedOf(sync) != nil {
+		return sync
+	}
+	dec := json.NewDecoder(bytes.NewReader(sync))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return sync
+	}
+	out, found := ordered{}, false
+	for dec.More() {
+		k, err := dec.Token()
+		key, ok := k.(string)
+		var v json.RawMessage
+		if err != nil || !ok || dec.Decode(&v) != nil {
+			return sync
+		}
+		if key == "requested" {
+			v, found = requested, true
+		}
+		out = append(out, struct {
+			Key   string
+			Value any
+		}{key, v})
+	}
+	if !found {
+		out = append(out, struct {
+			Key   string
+			Value any
+		}{"requested", requested})
+	}
+	b, err := plainJSON(out)
+	if err != nil {
+		return sync
+	}
+	return b
 }
 
 // heldAnswer is GET agent/skills: what the instance holds.

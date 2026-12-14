@@ -23,16 +23,19 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
 // NameRe is the server's rule for a skill's name (its folder's).
 var NameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 
-// controls is the server's set of characters a manifest path may not
-// hold: C0/C1 controls, the line and paragraph separators, the
-// bidirectional marks and overrides.
-var controls = regexp.MustCompile(`[\x{0000}-\x{001F}\x{007F}-\x{009F}\x{2028}\x{2029}\x{200E}\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}]`)
+// unseen is the server's set of characters a manifest path may not hold
+// (docs/api.md, "Skills"): C0/C1 controls, the soft hyphen, the Arabic
+// letter mark, the zero-width space and joiners, the bidirectional marks
+// and overrides, the line and paragraph separators, the word joiner, the
+// byte-order mark and the tag characters.
+var unseen = regexp.MustCompile(`[\x{0000}-\x{001F}\x{007F}-\x{009F}\x{00AD}\x{061C}\x{200B}-\x{200F}\x{2028}-\x{202E}\x{2060}\x{2066}-\x{2069}\x{FEFF}\x{E0000}-\x{E007F}]`)
 
 // readCeiling is the most bytes of a SKILL.md ever read into memory: one
 // sync's body cannot carry more, so a larger file is judged by its size
@@ -72,11 +75,13 @@ type Caps struct {
 	Skills     int `json:"skills"`
 	SkillBytes int `json:"skill_bytes"`
 	Files      int `json:"files"`
+	TotalFiles int `json:"total_files"` // 0: the server did not say (an older one): not checked
 	PathBytes  int `json:"path_bytes"`
 	SyncBytes  int `json:"sync_bytes"`
 }
 
-// DefaultCaps are the documented caps, used for any the server left out.
+// DefaultCaps are the documented caps, used for any the server left out
+// (but TotalFiles: a server that does not say it does not hold it).
 var DefaultCaps = Caps{Skills: 200, SkillBytes: 262_144, Files: 200, PathBytes: 255, SyncBytes: 8_000_000}
 
 // OrDefault fills the caps the server did not say with the documented ones.
@@ -91,6 +96,7 @@ func (c Caps) OrDefault() Caps {
 	if c.Files > 0 {
 		d.Files = c.Files
 	}
+	d.TotalFiles = c.TotalFiles
 	if c.PathBytes > 0 {
 		d.PathBytes = c.PathBytes
 	}
@@ -298,13 +304,21 @@ func pathProblem(p string) string {
 		return "its name is not UTF-8 text"
 	case strings.Contains(p, `\`):
 		return "its name holds a backslash"
-	case controls.MatchString(p):
-		return "its name holds a control or bidirectional character"
+	case unseen.MatchString(p):
+		return "its name holds a control, bidirectional or invisible character"
 	}
 	for _, part := range strings.Split(p, "/") {
 		if part == "" || part == "." || part == ".." {
 			return "its path has an empty, . or .. part"
 		}
+		first, _ := utf8.DecodeRuneInString(part)
+		last, _ := utf8.DecodeLastRuneInString(part)
+		if unicode.IsSpace(first) || unicode.IsSpace(last) {
+			return "a part of its path starts or ends with white space"
+		}
+	}
+	if strings.EqualFold(p, "SKILL.md") || strings.ToLower(p) == "skill.md" {
+		return "SKILL.md in another letter case beside the skill's own: the server takes it for the skill itself"
 	}
 	return ""
 }
@@ -315,6 +329,7 @@ func pathProblem(p string) string {
 func (t Tree) Check(c Caps) []string {
 	c = c.OrDefault()
 	var out []string
+	total := 0
 	if len(t.Skills) > c.Skills {
 		out = append(out, fmt.Sprintf("%d skills: a workspace holds %d at most", len(t.Skills), c.Skills))
 	}
@@ -331,11 +346,15 @@ func (t Tree) Check(c Caps) []string {
 		if len(s.Files) > c.Files {
 			out = append(out, fmt.Sprintf(".claude/skills/%s holds %d other files: %d at most", s.Name, len(s.Files), c.Files))
 		}
+		total += len(s.Files)
 		for _, f := range s.Files {
 			if len(f.Path) > c.PathBytes {
 				out = append(out, fmt.Sprintf(".claude/skills/%s/%s: a file's path is %d bytes at most (this one is %d)", s.Name, f.Path, c.PathBytes, len(f.Path)))
 			}
 		}
+	}
+	if c.TotalFiles > 0 && total > c.TotalFiles {
+		out = append(out, fmt.Sprintf(".claude/skills lists %d other files in all its skills together: a workspace's skills list %d at most", total, c.TotalFiles))
 	}
 	return out
 }
@@ -432,7 +451,15 @@ type Step struct {
 // only moves toward the checkout's, the last step names every skill
 // under the checkout's sha256, and one step is always sent (a sync that
 // changes nothing still records itself).
-func Plan(commit string, skills []Skill, held []Held, capBytes int) ([]Step, error) {
+//
+// The server also bounds the files the set a sync leaves lists in all
+// (totalFiles; 0: not checked), counting a held skill's manifest as the
+// instance holds it. So the steps are ordered by what they do to that
+// count, the ones that shorten manifests first: the count then never
+// passes the larger of where the instance is and where the checkout
+// takes it. A step that would still leave more (an instance already
+// over a cap lowered since) is not sent: Plan says so.
+func Plan(commit string, skills []Skill, held []Held, capBytes, totalFiles int) ([]Step, error) {
 	have := heldByName(held)
 	type item struct {
 		skill Skill
@@ -485,6 +512,23 @@ func Plan(commit string, skills []Skill, held []Held, capBytes int) ([]Step, err
 	if n == 0 {
 		n = 1
 	}
+	// Steps that shorten manifests go first.
+	grows := make([]int, n)
+	for _, it := range need {
+		grows[it.step] += len(it.skill.Files) - len(have[it.skill.Name].Files)
+	}
+	order := make([]int, n)
+	for k := range order {
+		order[k] = k
+	}
+	sort.SliceStable(order, func(i, j int) bool { return grows[order[i]] < grows[order[j]] })
+	place := make([]int, n)
+	for at, k := range order {
+		place[k] = at
+	}
+	for _, it := range need {
+		it.step = place[it.step]
+	}
 	steps := make([]Step, n)
 	for k := range steps {
 		st := Step{Full: []string{}}
@@ -498,19 +542,26 @@ func Plan(commit string, skills []Skill, held []Held, capBytes int) ([]Step, err
 			first = false
 			b.Write(entry)
 		}
+		files := 0
 		for _, it := range items {
 			h, isHeld := have[it.skill.Name]
 			switch {
 			case it.step == k:
 				add(it.full)
 				st.Full = append(st.Full, it.skill.Name)
+				files += len(it.skill.Files)
 			case it.step >= 0 && it.step < k, it.step < 0:
 				add(heldEntry(it.skill.Name, it.skill.SHA256))
 				st.Held++
+				files += len(it.skill.Files)
 			case isHeld:
 				add(heldEntry(it.skill.Name, h.SHA256))
 				st.Held++
+				files += len(h.Files)
 			}
+		}
+		if totalFiles > 0 && files > totalFiles {
+			return nil, fmt.Errorf("request %d of %d would leave the instance listing %d files in all its skills (%d at most) before the later requests shorten them: the instance already lists more than the server now allows", k+1, n, files, totalFiles)
 		}
 		b.WriteString(tail)
 		if b.Len() > capBytes {
@@ -521,10 +572,6 @@ func Plan(commit string, skills []Skill, held []Held, capBytes int) ([]Step, err
 	}
 	return steps, nil
 }
-
-// Escapes is how many bytes JSON's escapes add to a SKILL.md on the wire
-// (quotes, backslashes, line ends, controls).
-func Escapes(s Skill) int { return len(encode(string(s.Body))) - 2 - len(s.Body) }
 
 func heldEntry(name, sha string) []byte {
 	return encode(struct {
