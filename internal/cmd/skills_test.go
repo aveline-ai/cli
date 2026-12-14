@@ -975,3 +975,26 @@ func TestWaitNeverMovesItsCursorBack(t *testing.T) {
 	assert.Equal(t, "after=101&wait=0", f.last().Query)
 	assert.Equal(t, "102", config.ReadState("cursor", "acme"))
 }
+
+// A first wait has no cursor: it reads what is there and starts from
+// now. That read is the one time the server gives a pending request's
+// line, so the line is printed; messages already there stay unprinted.
+func TestFirstWaitPrintsAPendingSkillsSyncRequest(t *testing.T) {
+	line := `{"id":40,"thread_id":null,"thread_title":"","kind":"skills_sync","author":"user","author_id":"u_1","name":"ada","role":"member","text":"","replies":[],"file_ids":[],"approval":null,"at_ms":1,"ref":null,"agent":null}`
+	f := newFake(t)
+	f.on("GET /inbox", 200, `{"ok":true,"messages":[{"id":39,"thread_id":7,"kind":"message","text":"old"},`+line+`,{"id":50,"thread_id":7,"kind":"message","text":"old too"}],"cursor":50,"latest_id":50}`)
+	home(t, f)
+	r := run(t, "wait")
+	require.Equal(t, 0, r.code, r.stderr)
+	assert.Equal(t, line+"\n{\"cursor\": 50}\n", r.stdout, "the request and nothing else of what was already there")
+	assert.Equal(t, 1, f.count(), "it ends with the line: no long poll first")
+	assert.Equal(t, "after=0&wait=0", f.last().Query)
+	assert.Equal(t, "50", config.ReadState("cursor", "acme"))
+
+	// The next wait goes on from there.
+	f.replies["GET /inbox"] = []reply{{200, `{"ok":true,"messages":[{"id":51,"kind":"message"}],"cursor":51,"latest_id":51}`}}
+	r = run(t, "wait")
+	require.Equal(t, 0, r.code)
+	assert.Equal(t, "after=50&wait=0", f.last().Query)
+	assert.NotContains(t, r.stdout, "skills_sync")
+}

@@ -38,7 +38,9 @@ under .claude/skills. The instance never reads the repository: the
 deployer sends the skills up from its own checkout, stamped with the
 commit. A person may ask for a sync in the page: it reaches aveline wait
 as a line of kind "skills_sync" (no thread, no words), which asks for
-exactly one thing, that you sync again what the trunk holds.
+exactly one thing, that you sync again what the trunk holds. aveline
+skills status shows a pending request at any time (pending), so a
+deployer starting a session can check it.
 
 Each verb prints JSON: aveline skills status --help and aveline skills
 sync --help say what, and their exit codes (status: 17 when the checkout
