@@ -101,6 +101,13 @@ func (c *Client) JSON(ctx context.Context, method, path string, body any) ([]byt
 	return c.send(ctx, method, path, b, "application/json")
 }
 
+// Body sends JSON the caller encoded itself, byte for byte (a skills
+// sync counts its body against the server's cap, so nothing may
+// re-encode it).
+func (c *Client) Body(ctx context.Context, method, path string, body []byte) ([]byte, *Error) {
+	return c.send(ctx, method, path, body, "application/json")
+}
+
 // Multipart sends a multipart form (images under `images[]`).
 func (c *Client) Multipart(ctx context.Context, path string, parts []Part) ([]byte, *Error) {
 	var buf bytes.Buffer

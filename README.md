@@ -87,11 +87,54 @@ Start every session with `aveline whoami`, `aveline orientation`, then
 | Releases | `release` (deployer), `releases` |
 | Docs | `orientation`, `questions`, `docs`, `doc get\|new\|put\|edit\|question\|history\|restore\|delete\|undelete`, `tags`, `tag add\|edit\|delete`, `views`, `view new\|edit\|delete`, `board` |
 | Queries | `connections`, `queries`, `query get\|new\|put\|history\|docs\|restore\|delete\|undelete\|run` |
+| Skills (deployer) | `skills status`, `skills sync` |
 
 Output is JSON on stdout; a failure is the server's error envelope on
 stderr, and the exit code carries its meaning (CLAUDE.md, "Exit codes").
 `approved` keeps the Workshop's codes exactly: 0 approved, 10 pending,
 11 declined, 12 invalid, 13 spent, 14 withdrawn.
+
+### Skills
+
+The workspace's Skills page shows the `SKILL.md` of every skill the
+project's repository holds under `.claude/skills/<name>/`, and a list of
+the files beside each. The instance never reads the repository; its
+deployer sends them from its own checkout:
+
+    aveline skills status              # what differs; exit 0 in sync, 17 not
+    aveline skills sync --dry-run      # what a sync would send
+    aveline skills sync                # make the page equal the checkout
+
+Both read `<dir>/.claude/skills`, `--dir` defaulting to the root of the
+git repository holding the working directory, and stamp the sync with
+`git rev-parse HEAD`. What `sync` will not do without being told:
+
+* send from a `.claude/skills` with uncommitted changes (modified,
+  untracked or ignored files there): `--allow-dirty`;
+* send an empty set, which removes every skill from the page: `--empty`
+  (and `--empty` is refused when the checkout has skills);
+* pass over a folder that is no skill (a name that is not `a-z0-9-`, no
+  `SKILL.md`), a symlink, or a file whose name the server refuses (a
+  backslash, a control or invisible character, white space at an end of
+  a part, `skill.md` in another letter case beside `SKILL.md`):
+  `--skip-invalid` (they are listed in `skipped` either way).
+
+Only `SKILL.md`'s bytes ever leave the machine; every other file is sent
+as a path and a size. A symlink is never followed, read or listed, and a
+`.claude` or `.claude/skills` that is itself a symlink is refused, so a
+skills folder cannot make the CLI read anything outside itself. The
+server's caps (it says them on `GET agent/skills`) are checked before
+anything is sent. One request, unless the skills to send exceed the cap
+on one body (8 MB): then several, each naming what the instance already
+holds by hash plus some more in full, so nothing the checkout holds is
+removed on the way and the last request leaves exactly the checkout's
+set. The `sync` printed is the last request's record; its `requested`
+(the request a person made in the page, which the server records on the
+first) is carried onto it, so the deployer sees who asked. A person pressing Sync in the page reaches `aveline wait` as a line
+of kind `skills_sync` with `thread_id: null`.
+
+Skills need a server that has them (Aveline v2 with the Skills doors);
+an older one answers 404 (exit 4, and the message says so).
 
 ## The version handshake
 

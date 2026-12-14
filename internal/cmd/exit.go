@@ -30,6 +30,7 @@ const (
 	ExitWithdrawn  = 14 // approved: withdrawn
 	ExitNamed      = 15 // rename: a person named the thread; theirs stands
 	ExitQueriesOff = 16 // query run: the guard refused the connection's login
+	ExitOutOfSync  = 17 // skills status: the checkout's skills differ from the instance's
 	ExitChanged    = 19 // a doc or query changed since the version you read (--base)
 )
 

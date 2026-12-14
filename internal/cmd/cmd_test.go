@@ -42,6 +42,7 @@ type fake struct {
 	got     []seen
 	replies map[string][]reply // a queue a door; the last answer repeats
 	beat    string
+	hook    func(seen) *reply // answers first when set and not nil (a door with state)
 }
 
 func newFake(t *testing.T) *fake {
@@ -59,7 +60,13 @@ func newFake(t *testing.T) *fake {
 		key := r.Method + " " + path
 		q := f.replies[key]
 		var rep reply
+		var hooked *reply
+		if f.hook != nil {
+			hooked = f.hook(f.got[len(f.got)-1])
+		}
 		switch {
+		case hooked != nil:
+			rep = *hooked
 		case len(q) == 0:
 			rep = reply{404, `{"ok":false,"error":{"code":"not_found","message":"Nothing is here."}}`}
 		case len(q) == 1:
@@ -173,7 +180,7 @@ func TestHelpStartsHere(t *testing.T) {
 	assert.Contains(t, r.stdout, "START HERE")
 	assert.Less(t, strings.Index(r.stdout, "aveline whoami"), strings.Index(r.stdout, "aveline orientation"))
 	assert.Less(t, strings.Index(r.stdout, "aveline orientation"), strings.Index(r.stdout, "aveline wait"))
-	for _, code := range []string{"10 pending", "11 declined", "12 invalid", "13 spent", "14 withdrawn", "15 rename", "16 queries", "19 a doc"} {
+	for _, code := range []string{"10 pending", "11 declined", "12 invalid", "13 spent", "14 withdrawn", "15 rename", "16 queries", "17 skills status", "19 a doc"} {
 		assert.Contains(t, r.stdout, code)
 	}
 }

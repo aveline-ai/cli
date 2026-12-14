@@ -59,6 +59,7 @@ stderr. Exit codes:
   9 this CLI is too old for the server: upgrade
   approved: 0 approved, 10 pending, 11 declined, 12 invalid, 13 spent, 14 withdrawn
   15 rename refused (a person named it)   16 queries off on that connection
+  17 skills status: the checkout's skills differ from the instance's
   19 a doc or query changed since the version you read (--base)
 
 Which workspace: --profile NAME, else $AVELINE_PROFILE, else the nearest
@@ -112,6 +113,7 @@ func (a *app) root() *cobra.Command {
 		a.releaseCmd(), a.releasesCmd(),
 		a.orientationCmd(), a.questionsCmd(), a.docsCmd(), a.docCmd(), a.tagsCmd(), a.tagCmd(), a.viewsCmd(), a.viewCmd(), a.boardCmd(),
 		a.connectionsCmd(), a.queriesCmd(), a.queryCmd(),
+		a.skillsCmd(),
 	} {
 		root.AddCommand(c)
 	}
