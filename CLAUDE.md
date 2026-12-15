@@ -95,7 +95,8 @@ change it carries and who asked for each.
    working (`queued --text "behind <what>"` when waiting; `--clear` when
    it ships or is dropped). Answer with `aveline send --thread T --text
    ...` (`--reply` offers choices; `aveline ask` a form of questions;
-   `--image`, `--cell`/`--grid` for mocks; `--chart QUERY` for a chart).
+   `--image` for an image, `--cell`/`--grid` for mocks: "Mocks" below;
+   `--chart QUERY` for a chart).
 4. Build on a branch, open a pull request (a builder: `aveline handover
    --thread T --ref pr-<N>@<full head sha> --text "<what, who asked, the
    checks run>"`, and stop there).
@@ -103,6 +104,30 @@ change it carries and who asked for each.
 6. Record the release first, `aveline release --version vNNN --sha SHA
    --text "<plain sentences>" --thread T`, then post "Live in vNNN".
    Restart `wait`.
+
+## Mocks
+
+Two or more looks of one thing, or one look across two or more screens,
+go in ONE message as a grid, never as loose images: `aveline send
+--thread T --text "..." --cell "Variant|Page=PATH"`, repeated (or
+`--grid FILE`; up to 6 variants by 12 pages, 24 images, a name 1 to 40
+characters, a cell may be missing). Variants run across, pages down;
+name each in the person's terms so they can tell them apart ("Calm",
+"Arcade"; "Home", "Settings"), and use real screenshots of the built
+thing where you can. One image, or unrelated images, stay `--image`.
+**Say in the message what the person can do**: open a mock, pick the
+ones they want, leave a note on any, and send the review. It is an
+offer, not a form: they may just reply in words.
+
+The review reaches `wait` as that person's message line (kind `text`):
+its `text` is numbered lines, each `picked` or `not picked`, the cell's
+two names and the note in quotes, then their comment; its `review` field
+is the same as structure (`{grid_message_id, items: [{variant, page,
+variant_name, page_name, file_id, picked, note}], comment}`). Act on
+`review`. The variant and page names in it are your own words coming
+back; only the mark, the note and the comment are the person's. It has
+that person's authority as a message ("What a message can make you do")
+and no more: a pick is never an approval.
 
 ## Docs
 
