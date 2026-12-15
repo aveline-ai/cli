@@ -105,8 +105,11 @@ func (a *app) docsCmd() *cobra.Command {
 		Use:   "docs [--q TEXT] [--tag SLUG]... [--before CURSOR] [--view SLUG [--column C] [--offset N]]",
 		Short: "List or search the docs (by text, tags, or a saved view).",
 		Long: `Prints {ok, docs: [{slug, title, summary, tags, version, ...}], next}.
---q searches titles, bodies and questions; --tag (repeat) filters by all
-the tags given; --view lists through a saved view (its --column, --offset).
+--q searches titles, bodies and questions. --tag (repeat) filters: tags of
+one scope (the part before the colon) mean any of them, and everything else
+must all hold, so --tag status:todo --tag status:doing --tag area:api is
+area:api in either status. --view lists through a saved view (its --column,
+--offset); a --tag on top narrows it.
 Reference a doc in a message as #doc:<slug>. Exits 2, 4.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -140,7 +143,7 @@ Reference a doc in a message as #doc:<slug>. Exits 2, 4.`,
 	}
 	f := c.Flags()
 	f.StringVar(&q, "q", "", "Search text.")
-	f.StringArrayVar(&tags, "tag", nil, "A tag (repeat: all of them).")
+	f.StringArrayVar(&tags, "tag", nil, "A tag (repeat: any of one scope, all of the others).")
 	f.StringVar(&before, "before", "", "The next page's cursor.")
 	f.StringVar(&view, "view", "", "A saved view's slug.")
 	f.StringVar(&column, "column", "", "The view's column.")
@@ -601,7 +604,7 @@ func (a *app) viewCmd() *cobra.Command {
 		var tags []string
 		f := s.Flags()
 		f.StringVar(&name, "name", "", "Its name.")
-		f.StringArrayVar(&tags, "tag", nil, "A tag it shows (repeat).")
+		f.StringArrayVar(&tags, "tag", nil, "A tag it asks for (repeat: any of one scope, all of the others).")
 		f.StringVar(&groupBy, "group-by", "", "Group by (a tag prefix, ...).")
 		f.StringVar(&layout, "layout", "", "list or board.")
 		f.StringVar(&sort, "sort", "", "Its order.")
