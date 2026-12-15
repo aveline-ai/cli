@@ -607,7 +607,7 @@ func (a *app) viewCmd() *cobra.Command {
 		f.StringArrayVar(&tags, "tag", nil, "A tag it asks for (repeat: any of one scope, all of the others).")
 		f.StringVar(&groupBy, "group-by", "", "Group by (a tag prefix, ...).")
 		f.StringVar(&layout, "layout", "", "list or board.")
-		f.StringVar(&sort, "sort", "", "Its order.")
+		f.StringVar(&sort, "sort", "", "Its order: recent (newest change first), oldest (oldest change first) or title.")
 		f.StringVar(&days, "edited-days", "", "Only docs edited in this many days.")
 		return func() (map[string]any, error) {
 			b := map[string]any{}
