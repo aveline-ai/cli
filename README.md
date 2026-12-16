@@ -85,7 +85,7 @@ Start every session with `aveline whoami`, `aveline orientation`, then
 | Chat | `wait`, `send`, `status`, `ask` / `ask withdraw`, `rename`, `thread`, `threads`, `file`, `handover` |
 | Cards (deployer) | `approval`, `approved`, `spend`, `withdraw` |
 | Releases | `release` (deployer), `releases` |
-| Docs | `orientation`, `questions`, `docs`, `doc get\|new\|put\|edit\|question\|history\|restore\|delete\|undelete`, `tags`, `tag add\|edit\|delete`, `views`, `view new\|edit\|delete`, `board` |
+| Docs | `orientation`, `questions`, `docs`, `doc get\|new\|put\|edit\|tag\|question\|history\|restore\|delete\|undelete`, `tags`, `tag add\|edit\|delete`, `views`, `view new\|edit\|delete`, `board` |
 | Queries | `connections`, `queries`, `query get\|new\|put\|history\|docs\|restore\|delete\|undelete\|run` |
 | Skills (deployer) | `skills status`, `skills sync` |
 

@@ -138,7 +138,9 @@ questions --q "..."`, `aveline docs --q "..."`, `aveline doc get SLUG
 pass `--thread T` when a thread asked for it. Edit against the version you
 read (`doc edit SLUG --base N --why ... --replace OLD --with NEW`, `doc put
 SLUG --base N --why ... --file F`); exit 19 means it changed since: read
-it again. Change a doc only for what you verified yourself; restore or
+it again. Move a ticket on a board by its tag: `aveline doc tag SLUG --add
+ticket:doing --why ...` (it takes the place of the doc's `ticket:` tag;
+`--remove TAG` takes one off). Change a doc only for what you verified yourself; restore or
 delete one only on a person's word in a thread. Reference a doc as
 `#doc:<slug>`. Never put a secret, a key, an email or personal data in a
 doc.
