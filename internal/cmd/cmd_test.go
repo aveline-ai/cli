@@ -658,6 +658,27 @@ func TestSendGridLook(t *testing.T) {
 
 	// Refused before anything is sent: an ask that is neither, and --look with no grid.
 	n := f.count()
+	// An ask that is no string is told as a wrong ask, with or without --look; null is none.
+	raw := func(ask string) string {
+		p := filepath.Join(dir, "grid-raw.json")
+		body := fmt.Sprintf(`{"variants":["Before"],"pages":["Desktop"],"cells":[{"variant":"Before","page":"Desktop","image":%q}],"ask":%s}`, a, ask)
+		require.NoError(t, os.WriteFile(p, []byte(body), 0o600))
+		return p
+	}
+	for _, ask := range []string{`5`, `["look"]`, `true`, `{"is":"look"}`, `""`, `"Look"`} {
+		for _, flags := range [][]string{nil, {"--look"}} {
+			r = run(t, append([]string{"send", "--thread", "7", "--text", "x", "--grid", raw(ask)}, flags...)...)
+			assert.Equal(t, ExitUsage, r.code, ask)
+			assert.Contains(t, r.stderr, "a grid's ask is pick (the person must choose) or look (you are showing)", ask)
+			assert.NotContains(t, r.stderr, "is not a grid", ask)
+		}
+	}
+	assert.Equal(t, n, f.count())
+	r = run(t, "send", "--thread", "7", "--text", "x", "--grid", raw(`null`))
+	require.Equal(t, 0, r.code, r.stderr)
+	_, saidNull := sentGrid(t, f)["ask"]
+	assert.False(t, saidNull)
+	n = f.count()
 	r = run(t, "send", "--thread", "7", "--text", "x", "--grid", file("choose"))
 	assert.Equal(t, ExitUsage, r.code)
 	assert.Contains(t, r.stderr, "a grid's ask is pick (the person must choose) or look (you are showing)")

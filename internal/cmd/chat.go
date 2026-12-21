@@ -272,18 +272,20 @@ func buildGrid(cells []string, file string, look bool) (*gridLayout, []string, e
 				Page    string `json:"page"`
 				Image   string `json:"image"`
 			} `json:"cells"`
-			Ask *string `json:"ask"`
+			// Read loosely: an ask that is no string (5, ["look"]) is
+			// told as a wrong ask, not as a file that is no grid.
+			Ask json.RawMessage `json:"ask"`
 		}
 		if err := json.Unmarshal(b, &in); err != nil || len(in.Cells) == 0 {
 			return nil, nil, usage("%q is not a grid: {variants, pages, cells: [{variant, page, image}]}", file)
 		}
-		if in.Ask != nil {
-			switch *in.Ask {
-			case "look":
-				g.Ask = "look"
-			case "pick":
-			default:
+		if len(in.Ask) > 0 && string(in.Ask) != "null" {
+			var ask string
+			if json.Unmarshal(in.Ask, &ask) != nil || (ask != "pick" && ask != "look") {
 				return nil, nil, usage("%q: a grid's ask is pick (the person must choose) or look (you are showing)", file)
+			}
+			if ask == "look" {
+				g.Ask = "look"
 			}
 		}
 		g.Variants, g.Pages = in.Variants, in.Pages
