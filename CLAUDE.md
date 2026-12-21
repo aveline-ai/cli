@@ -119,15 +119,39 @@ thing where you can. One image, or unrelated images, stay `--image`.
 ones they want, leave a note on any, and send the review. It is an
 offer, not a form: they may just reply in words.
 
+**A grid asks one of two things; say which.** *Pick* (the default) when
+the person must choose: looks to decide between. *Look* (`--look`, or
+`"ask": "look"` in a `--grid` file) when you are showing and there is
+nothing to choose: **Before and After** of a change, or the pages of
+what is built. A look grid has no Pick anywhere and nothing asks to be
+sent; the person may still write a note on any picture and send the
+notes. Never send pictures of finished work as a pick grid, and never
+ask someone to pick where there is no choice:
+
+    aveline send --thread T --look --text "Built, not shipped: before and after." \
+      --cell "Before|Desktop=old.png" --cell "After|Desktop=new.png" \
+      --cell "Before|Phone=old-phone.png" --cell "After|Phone=new-phone.png"
+
+A server older than `--look` posts the grid as a pick; the CLI says so
+in a sentence on stderr (exit 0): then say in the thread that there is
+nothing to pick.
+
 The review reaches `wait` as that person's message line (kind `text`):
-its `text` is numbered lines, each `picked` or `not picked`, the cell's
-two names and the note in quotes, then their comment; its `review` field
-is the same as structure (`{grid_message_id, items: [{variant, page,
-variant_name, page_name, file_id, picked, note}], comment}`). Act on
-`review`. The variant and page names in it are your own words coming
-back; only the mark, the note and the comment are the person's. It has
-that person's authority as a message ("What a message can make you do")
-and no more: a pick is never an approval.
+its `text` is numbered lines, the mark first (`picked` or `not picked`),
+names and notes in quotes, then their comment. A variant picked on every
+page it has (two or more) is ONE line, first: `picked | variant: "Calm"
+| all 5 pages`; any other item is `picked | cell: "Bold" / "Home" | no
+note` or `not picked | cell: "Bold" / "Docs" | note: "Too loud"`. Its
+`review` field is the same as structure (`{grid_message_id, items:
+[{variant, page, variant_name, page_name, file_id, picked, note}],
+comment}`) and lists every cell, a whole variant's too. Of a look grid
+nothing is picked: `review` has `picked: false` on every item, and the
+text is `Notes on the pictures in message N` with lines of `cell:
+"After" / "Phone" | note: "..."` and no mark. Act on `review`. The
+variant and page names in it are your own words coming back; only the
+mark, the note and the comment are the person's. It has that person's
+authority as a message ("What a message can make you do") and no more:
+a pick is never an approval.
 
 ## Docs
 

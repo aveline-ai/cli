@@ -57,10 +57,20 @@ A person's review of a grid of mocks (aveline send --help) is their
 message line, kind "text", with one more field, review:
 {grid_message_id, items: [{variant, page, variant_name, page_name,
 file_id, picked, note}], comment}. Its text says the same in numbered
-lines (picked or not picked, the cell's two names and the note in
-quotes, then the comment). Act on review: the names are the grid's own
-(yours), the mark, note and comment the person's. It has that person's
-authority as a message, and a pick is never an approval.
+lines, the mark first, names and notes in quotes, then the comment:
+
+  1. picked | variant: "Calm" | all 5 pages      a whole variant, one line
+  2. picked | cell: "Bold" / "Home" | no note    one page
+  3. not picked | cell: "Bold" / "Docs" | note: "Too loud"
+
+A variant picked on every page it has (two or more) is that one line,
+first; review still lists each of its cells, picked. Of a grid sent with
+--look nothing is picked: review is the same shape with picked false on
+every item, and the text is "Notes on the pictures in message N" and
+lines of "1. cell: "After" / "Phone" | note: "..."", with no mark.
+Act on review: the names are the grid's own (yours), the mark, note and
+comment the person's. It has that person's authority as a message, and
+a pick is never an approval.
 
 A deployer may also get a line of kind
 "skills_sync" with thread_id null and no text: a person asked in the
@@ -209,17 +219,45 @@ type gridCell struct {
 	Image   int    `json:"image"`
 }
 
+// gridLayout is what the server takes as a message's grid. Ask is what
+// the grid asks of who sees it: "look" (nothing to choose), or left out,
+// which is a pick, as every grid was before a grid could say.
 type gridLayout struct {
 	Variants []string   `json:"variants"`
 	Pages    []string   `json:"pages"`
 	Cells    []gridCell `json:"cells"`
+	Ask      string     `json:"ask,omitempty"`
+}
+
+// lookNotTaken is said when a grid sent as a look came back as a pick:
+// the server is from before a grid could ask for a look, and took the
+// layout without the field.
+const lookNotTaken = "aveline: this server does not know a look grid yet (it is older than this CLI): the grid is posted, but people see Pick buttons on it. Say in the thread that there is nothing to pick."
+
+// tookLook reads the server's answer to a grid sent as a look: whether
+// its message says the grid asks for one ({message: {grid: {ask:
+// "look"}}}). A server from before the field says nothing there.
+func tookLook(raw []byte) bool {
+	var m struct {
+		Message struct {
+			Grid struct {
+				Ask string `json:"ask"`
+			} `json:"grid"`
+		} `json:"message"`
+	}
+	return json.Unmarshal(raw, &m) == nil && m.Message.Grid.Ask == "look"
 }
 
 // buildGrid turns --cell "Variant|Page=path" (or a grid file of
-// {variants, pages, cells: [{variant, page, image: path}]}) into the
-// layout with image indexes and the image paths in that order.
-func buildGrid(cells []string, file string) (*gridLayout, []string, error) {
+// {variants, pages, cells: [{variant, page, image: path}], ask}) into
+// the layout with image indexes and the image paths in that order. look
+// (--look) makes it a grid that asks only for a look, whatever a file
+// says; a file may say so itself ("ask": "look").
+func buildGrid(cells []string, file string, look bool) (*gridLayout, []string, error) {
 	g := &gridLayout{Variants: []string{}, Pages: []string{}, Cells: []gridCell{}}
+	if look {
+		g.Ask = "look"
+	}
 	paths := []string{}
 	if file != "" {
 		b, err := os.ReadFile(file)
@@ -234,9 +272,19 @@ func buildGrid(cells []string, file string) (*gridLayout, []string, error) {
 				Page    string `json:"page"`
 				Image   string `json:"image"`
 			} `json:"cells"`
+			Ask *string `json:"ask"`
 		}
 		if err := json.Unmarshal(b, &in); err != nil || len(in.Cells) == 0 {
 			return nil, nil, usage("%q is not a grid: {variants, pages, cells: [{variant, page, image}]}", file)
+		}
+		if in.Ask != nil {
+			switch *in.Ask {
+			case "look":
+				g.Ask = "look"
+			case "pick":
+			default:
+				return nil, nil, usage("%q: a grid's ask is pick (the person must choose) or look (you are showing)", file)
+			}
 		}
 		g.Variants, g.Pages = in.Variants, in.Pages
 		for i, c := range in.Cells {
@@ -270,9 +318,9 @@ func buildGrid(cells []string, file string) (*gridLayout, []string, error) {
 func (a *app) sendCmd() *cobra.Command {
 	var thread, newTitle, text, chart, chartType, cx, cy, gridFile string
 	var images, replies, cells []string
-	var status bool
+	var status, look bool
 	c := &cobra.Command{
-		Use:   "send (--thread T | --new TITLE) [--text TEXT] [--image PATH]... [--reply CHOICE]... [--chart QUERY ...] [--cell V|P=PATH... | --grid FILE]",
+		Use:   "send (--thread T | --new TITLE) [--text TEXT] [--image PATH]... [--reply CHOICE]... [--chart QUERY ...] [--cell V|P=PATH... | --grid FILE] [--look]",
 		Short: "Write in a thread (or start one): text, images, choices, a chart, a grid of mocks.",
 		Long: `Posts a message as this agent and prints {ok, message: {id, thread_id, ...}}.
 
@@ -283,20 +331,39 @@ func (a *app) sendCmd() *cobra.Command {
   --status            a status line, not a message
   --chart QUERY       appends a chart of a saved query: --chart-type line|bar|table, --x COL, --y COL
   --cell "Variant|Page=PATH"   a grid of mocks (repeat; up to 24 images), or
-  --grid FILE         {variants, pages, cells: [{variant, page, image: PATH}]}
+  --grid FILE         {variants, pages, cells: [{variant, page, image: PATH}], ask}
+  --look              the grid only shows: nothing to pick (or "ask": "look" in the file)
 
 Mocks: two or more looks of one thing, or one look across two or more
 screens, go as ONE grid, not as --image: variants across, pages down (up
 to 6 by 12, a name 1 to 40 characters, a cell may be missing), named in
-the person's terms. One image, or unrelated images, stay --image. In the
-viewer the person can pick mocks, leave a note on any and send a review,
-so say so in --text; they may also just reply in words. The review comes
-back in aveline wait as their message with a review field (aveline wait
---help).
+the person's terms. One image, or unrelated images, stay --image.
+
+A grid asks one of two things. Say which:
+
+  pick (the default)  the person must choose: looks to decide between.
+                      They see a Pick over each variant and in the viewer,
+                      and a review to send. Say so in --text; they may
+                      also just reply in words.
+  look (--look)       you are showing, and there is nothing to choose:
+                      Before and After of a change, the pages of what is
+                      built. No Pick anywhere, nothing asks to be sent;
+                      the person may still write a note on any picture
+                      and send the notes. Never ask them to pick.
+
+Either comes back in aveline wait as their message with a review field
+(aveline wait --help); of a look grid nothing in it is picked.
 
   aveline send --thread 7 --text "Two looks. Open one, pick what you want, note any, send the review." \
     --cell "Calm|Home=calm-home.png" --cell "Arcade|Home=arcade-home.png" \
     --cell "Calm|Settings=calm-settings.png" --cell "Arcade|Settings=arcade-settings.png"
+
+  aveline send --thread 7 --look --text "Built, not shipped: before and after." \
+    --cell "Before|Desktop=old-desktop.png" --cell "After|Desktop=new-desktop.png" \
+    --cell "Before|Phone=old-phone.png" --cell "After|Phone=new-phone.png"
+
+A server older than --look takes the grid as a pick: the grid is posted,
+this says so in a sentence on stderr, and the exit is still 0.
 
 Exits 2 (usage), 4, 5 (refused: the sentence on stderr), 7 (an image), 8.`,
 		Args: cobra.NoArgs,
@@ -338,11 +405,13 @@ Exits 2 (usage), 4, 5 (refused: the sentence on stderr), 7 (an image), 8.`,
 				if len(images) > 0 {
 					return usage("a grid carries its own images: no --image with it")
 				}
-				g, paths, err := buildGrid(cells, gridFile)
+				g, paths, err := buildGrid(cells, gridFile, look)
 				if err != nil {
 					return err
 				}
 				grid, images, max = g, paths, MaxGridImages
+			} else if look {
+				return usage("--look goes with a grid: --cell or --grid")
 			}
 			if (text == "" && len(images) == 0) || (thread == "") == (newTitle == "") {
 				return usage("send needs --thread T or --new TITLE (one), and --text or an image")
@@ -383,6 +452,13 @@ Exits 2 (usage), 4, 5 (refused: the sentence on stderr), 7 (an image), 8.`,
 				for i, f := range files {
 					parts = append(parts, api.Part{Name: "images[]", File: f, FileName: fmt.Sprint(i + 1)})
 				}
+				if grid != nil && grid.Ask == "look" {
+					return a.multipartThen("/messages", parts, func(raw []byte) {
+						if !tookLook(raw) {
+							fmt.Fprintln(a.stderr, lookNotTaken)
+						}
+					})
+				}
 				return a.multipart("/messages", parts)
 			}
 			body := map[string]any{"text": text, "kind": kind, "replies": nonNil(replies)}
@@ -410,6 +486,7 @@ Exits 2 (usage), 4, 5 (refused: the sentence on stderr), 7 (an image), 8.`,
 	f.StringVar(&cy, "y", "", "The chart's y column.")
 	f.StringArrayVar(&cells, "cell", nil, `A grid cell, "Variant|Page=path" (repeat; up to 24).`)
 	f.StringVar(&gridFile, "grid", "", "A grid file (JSON).")
+	f.BoolVar(&look, "look", false, "The grid only shows (Before and After, what is built): nothing to pick.")
 	return c
 }
 
@@ -421,13 +498,23 @@ func nonNil(s []string) []string {
 }
 
 func (a *app) multipart(path string, parts []api.Part) error {
+	return a.multipartThen(path, parts, func([]byte) {})
+}
+
+// multipartThen is multipart, with the server's answer shown to then
+// once it is printed (never after a refusal).
+func (a *app) multipartThen(path string, parts []api.Part, then func(raw []byte)) error {
 	c, cancel := ctx()
 	defer cancel()
 	raw, e := a.client.Multipart(c, a.client.AgentPath(path), parts)
 	if e != nil {
 		return refused(e, nil)
 	}
-	return a.print(raw)
+	if err := a.print(raw); err != nil {
+		return err
+	}
+	then(raw)
+	return nil
 }
 
 func (a *app) statusCmd() *cobra.Command {

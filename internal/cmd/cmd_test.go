@@ -594,6 +594,133 @@ func TestSendGrid(t *testing.T) {
 	assert.Equal(t, n+1, f.count())
 }
 
+// sentGrid is the grid part of the last request the fake server took.
+func sentGrid(t *testing.T, f *fake) map[string]any {
+	t.Helper()
+	req := f.last()
+	httpReq, _ := http.NewRequest("POST", "/", bytes.NewReader(req.Body))
+	httpReq.Header.Set("Content-Type", req.CType)
+	require.NoError(t, httpReq.ParseMultipartForm(1<<20))
+	var g map[string]any
+	require.NoError(t, json.Unmarshal([]byte(httpReq.FormValue("grid")), &g))
+	return g
+}
+
+func TestSendGridLook(t *testing.T) {
+	const tookIt = `{"ok":true,"message":{"id":42,"thread_id":7,"grid":{"ask":"look"}}}`
+	f := newFake(t).on("POST /messages", 201, tookIt)
+	home(t, f)
+	dir := t.TempDir()
+	a := writeBytes(t, dir, "a.png", 10)
+	b := writeBytes(t, dir, "b.png", 10)
+	cells := []string{"--cell", "Before|Desktop=" + a, "--cell", "After|Desktop=" + b}
+
+	// --look says so in the grid, and a server that takes it is quiet.
+	r := run(t, append([]string{"send", "--thread", "7", "--text", "built", "--look"}, cells...)...)
+	require.Equal(t, 0, r.code, r.stderr)
+	assert.Equal(t, "look", sentGrid(t, f)["ask"])
+	assert.Empty(t, r.stderr)
+	assert.JSONEq(t, tookIt, r.stdout)
+
+	// Without it the grid says nothing of what it asks: the request an
+	// older CLI sends, byte for byte, which every server reads as a pick.
+	r = run(t, append([]string{"send", "--thread", "7", "--text", "mocks"}, cells...)...)
+	require.Equal(t, 0, r.code, r.stderr)
+	_, said := sentGrid(t, f)["ask"]
+	assert.False(t, said)
+	assert.Empty(t, r.stderr)
+
+	// A grid file says it itself; --look over a file that says pick wins.
+	file := func(ask string) string {
+		g := map[string]any{"variants": []string{"Before", "After"}, "pages": []string{"Desktop"},
+			"cells": []map[string]string{{"variant": "Before", "page": "Desktop", "image": a}, {"variant": "After", "page": "Desktop", "image": b}}}
+		if ask != "" {
+			g["ask"] = ask
+		}
+		raw, _ := json.Marshal(g)
+		p := filepath.Join(dir, "grid-"+ask+".json")
+		require.NoError(t, os.WriteFile(p, raw, 0o600))
+		return p
+	}
+	for _, row := range []struct {
+		ask  string
+		look bool
+		want any
+	}{{"look", false, "look"}, {"pick", false, nil}, {"", false, nil}, {"pick", true, "look"}, {"", true, "look"}} {
+		args := []string{"send", "--thread", "7", "--text", "x", "--grid", file(row.ask)}
+		if row.look {
+			args = append(args, "--look")
+		}
+		r = run(t, args...)
+		require.Equal(t, 0, r.code, r.stderr)
+		assert.Equal(t, row.want, sentGrid(t, f)["ask"], "%+v", row)
+	}
+
+	// Refused before anything is sent: an ask that is neither, and --look with no grid.
+	n := f.count()
+	r = run(t, "send", "--thread", "7", "--text", "x", "--grid", file("choose"))
+	assert.Equal(t, ExitUsage, r.code)
+	assert.Contains(t, r.stderr, "a grid's ask is pick (the person must choose) or look (you are showing)")
+	r = run(t, "send", "--thread", "7", "--text", "x", "--look")
+	assert.Equal(t, ExitUsage, r.code)
+	assert.Contains(t, r.stderr, "--look goes with a grid")
+	r = run(t, "send", "--thread", "7", "--text", "x", "--look", "--image", a)
+	assert.Equal(t, ExitUsage, r.code)
+	assert.Equal(t, n, f.count())
+}
+
+func TestSendGridLookToAnOlderServer(t *testing.T) {
+	// A server from before the field takes the layout, ignores ask, and
+	// answers as it always did: the grid is up as a pick.
+	f := newFake(t).on("POST /messages", 201, okMsg)
+	home(t, f)
+	dir := t.TempDir()
+	a := writeBytes(t, dir, "a.png", 10)
+	r := run(t, "send", "--thread", "7", "--text", "built", "--look", "--cell", "Before|Desktop="+a)
+	assert.Equal(t, 0, r.code, "the grid was posted")
+	assert.JSONEq(t, okMsg, r.stdout)
+	assert.Equal(t, lookNotTaken+"\n", r.stderr)
+	assert.Contains(t, r.stderr, "people see Pick buttons")
+
+	// A pick grid to the same server says nothing.
+	r = run(t, "send", "--thread", "7", "--text", "mocks", "--cell", "Calm|Home="+a)
+	assert.Equal(t, 0, r.code)
+	assert.Empty(t, r.stderr)
+
+	// One that refuses the field outright: its sentence, exit 5, as any refusal.
+	g := newFake(t).on("POST /messages", 422, `{"ok":false,"error":{"code":"validation_failed","message":"A grid is {variants, pages, cells}."}}`)
+	home(t, g)
+	r = run(t, "send", "--thread", "7", "--text", "built", "--look", "--cell", "Before|Desktop="+a)
+	assert.Equal(t, ExitRefused, r.code)
+	assert.Contains(t, r.stderr, "A grid is {variants, pages, cells}.")
+	assert.NotContains(t, r.stderr, "does not know a look grid")
+}
+
+func TestTookLook(t *testing.T) {
+	for raw, want := range map[string]bool{
+		`{"ok":true,"message":{"id":1,"grid":{"ask":"look"}}}`: true,
+		`{"ok":true,"message":{"id":1,"grid":{"ask":"pick"}}}`: false,
+		`{"ok":true,"message":{"id":1,"grid":null}}`:           false,
+		`{"ok":true,"message":{"id":1}}`:                       false,
+		`{"ok":true}`:                                          false,
+		`not json`:                                             false,
+	} {
+		assert.Equal(t, want, tookLook([]byte(raw)), raw)
+	}
+}
+
+func TestSendHelpSaysWhenToLook(t *testing.T) {
+	r := run(t, "send", "--help")
+	require.Equal(t, 0, r.code)
+	for _, want := range []string{"--look", "the person must choose", "you are showing", "Before and After", `"Before|Desktop=`} {
+		assert.Contains(t, r.stdout, want)
+	}
+	w := run(t, "wait", "--help")
+	for _, want := range []string{`picked | variant: "Calm" | all 5 pages`, "Notes on the pictures in message N", "picked false"} {
+		assert.Contains(t, w.stdout, want)
+	}
+}
+
 func TestAskBuildsTheForm(t *testing.T) {
 	f := newFake(t).on("POST /forms", 201, okMsg).on("POST /forms/42/withdraw", 200, `{"ok":true}`)
 	home(t, f)
