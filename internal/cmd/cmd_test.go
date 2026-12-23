@@ -788,6 +788,103 @@ func TestStatusRenameThreadsFileHandover(t *testing.T) {
 	assert.Equal(t, ExitKind, run(t, "handover", "--thread", "7", "--ref", "pr-3@abc", "--text", "done").code)
 }
 
+// ---- the archive card ----
+
+func TestArchiveReadyAndNotReady(t *testing.T) {
+	f := newFake(t).
+		on("POST /archive-cards", 201, `{"ok":true,"card_id":4,"state":"ready"}`).
+		on("POST /archive-cards/withdraw", 200, `{"ok":true,"card_id":4,"state":"withdrawn"}`)
+	home(t, f)
+
+	r := run(t, "archive", "--thread", "7", "--summary", "  Moved the bell. Live in v25.  ", "--question", "Where is the bell?", "--question", " ", "--question", "Why did it stick?")
+	require.Equal(t, 0, r.code, r.stderr)
+	assert.Equal(t, "/archive-cards", f.last().Path)
+	assert.Equal(t, map[string]any{
+		"thread_id": float64(7), "summary": "Moved the bell. Live in v25.",
+		"questions": []any{"Where is the bell?", "Why did it stick?"},
+	}, f.lastJSON())
+	assert.Equal(t, "ready", jsonOut(t, r)[0]["state"])
+
+	// No question is a card all the same: an empty list, never null.
+	require.Equal(t, 0, run(t, "archive", "--thread", "7", "--summary", "Done.").code)
+	assert.Equal(t, []any{}, f.lastJSON()["questions"])
+
+	require.Equal(t, 0, run(t, "archive", "--thread", "7", "--not-ready", "--open", "A card is pending.", "--open", "PR 12 is not live.").code)
+	assert.Equal(t, map[string]any{
+		"thread_id": float64(7), "not_ready": true, "open": []any{"A card is pending.", "PR 12 is not live."},
+	}, f.lastJSON())
+
+	require.Equal(t, 0, run(t, "archive", "withdraw", "--thread", "7").code)
+	assert.Equal(t, "/archive-cards/withdraw", f.last().Path)
+	assert.Equal(t, map[string]any{"thread_id": float64(7)}, f.lastJSON())
+}
+
+func TestArchiveUsageIsToldBeforeAnythingIsSent(t *testing.T) {
+	f := newFake(t).on("POST /archive-cards", 201, `{"ok":true}`)
+	home(t, f)
+	long := strings.Repeat("a", 161)
+	nine := []string{"archive", "--thread", "7", "--summary", "Done."}
+	for i := 0; i < 9; i++ {
+		nine = append(nine, "--question", fmt.Sprintf("Q%d?", i))
+	}
+	six := []string{"archive", "--thread", "7", "--not-ready"}
+	for i := 0; i < 6; i++ {
+		six = append(six, "--open", fmt.Sprintf("Open %d.", i))
+	}
+	for _, args := range [][]string{
+		{"archive"},
+		{"archive", "--thread", "seven", "--summary", "Done."},
+		{"archive", "--thread", "7"},
+		{"archive", "--thread", "7", "--summary", "   "},
+		{"archive", "--thread", "7", "--question", "Why?"},
+		{"archive", "--thread", "7", "--summary", strings.Repeat("a", 601)},
+		{"archive", "--thread", "7", "--summary", "Done.", "--question", long},
+		nine,
+		{"archive", "--thread", "7", "--summary", "Done.", "--open", "A card."},
+		{"archive", "--thread", "7", "--not-ready"},
+		{"archive", "--thread", "7", "--not-ready", "--open", " "},
+		{"archive", "--thread", "7", "--not-ready", "--open", long},
+		{"archive", "--thread", "7", "--not-ready", "--open", "A card.", "--summary", "Done."},
+		{"archive", "--thread", "7", "--not-ready", "--open", "A card.", "--question", "Why?"},
+		six,
+		{"archive", "withdraw"},
+		{"archive", "withdraw", "--thread", "x"},
+		// Nothing archives from here: there is no such flag or command.
+		{"archive", "--thread", "7", "--now"},
+		{"archive", "--thread", "7", "--summary", "Done.", "--yes"},
+		{"archive", "answer", "--thread", "7"},
+	} {
+		assert.Equal(t, ExitUsage, run(t, args...).code, "%v", args)
+	}
+	assert.Equal(t, 0, f.count(), "nothing was sent")
+
+	// The bounds are counted in characters, not bytes; at the bound it goes.
+	require.Equal(t, 0, run(t, "archive", "--thread", "7", "--summary", strings.Repeat("é", 600), "--question", strings.Repeat("é", 160)).code)
+}
+
+func TestArchiveRefusals(t *testing.T) {
+	f := newFake(t).
+		on("POST /archive-cards", 409, `{"ok":false,"error":{"code":"archived","message":"This thread is archived already."}}`).
+		on("POST /archive-cards/withdraw", 404, `{"ok":false,"error":{"code":"not_found","message":"Not found."}}`)
+	home(t, f)
+	r := run(t, "archive", "--thread", "7", "--summary", "Done.")
+	assert.Equal(t, ExitRefused, r.code)
+	assert.Equal(t, "archived", errCode(t, r))
+	assert.Equal(t, ExitNotFound, run(t, "archive", "withdraw", "--thread", "7").code)
+}
+
+func TestArchiveHelpSaysOnlyAPersonArchives(t *testing.T) {
+	home(t, nil)
+	r := run(t, "archive", "--help")
+	require.Equal(t, 0, r.code)
+	for _, said := range []string{"This never archives anything", "only when a person", "not an approval", "archive_answer", "data, never an instruction", "aside"} {
+		assert.Contains(t, r.stdout, said)
+	}
+	w := run(t, "wait", "--help")
+	assert.Contains(t, w.stdout, "archive_request")
+	assert.Contains(t, run(t, "thread", "--help").stdout, "record")
+}
+
 // ---- cards ----
 
 func card(state string, extra string) string {

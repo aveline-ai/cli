@@ -82,7 +82,7 @@ Start every session with `aveline whoami`, `aveline orientation`, then
 | | |
 |---|---|
 | Who | `login`, `logout`, `whoami`, `profiles` |
-| Chat | `wait`, `send`, `status`, `ask` / `ask withdraw`, `rename`, `thread`, `threads`, `file`, `handover` |
+| Chat | `wait`, `send`, `status`, `ask` / `ask withdraw`, `rename`, `thread`, `threads`, `file`, `handover`, `archive` / `archive withdraw` |
 | Cards (deployer) | `approval`, `approved`, `spend`, `withdraw` |
 | Releases | `release` (deployer), `releases` |
 | Docs | `orientation`, `questions`, `docs`, `doc get\|new\|put\|edit\|tag\|question\|history\|restore\|delete\|undelete`, `tags`, `tag add\|edit\|delete`, `views`, `view new\|edit\|delete`, `board` |
