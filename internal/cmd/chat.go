@@ -57,7 +57,8 @@ A person's "Archive?" (the chip) is a line of kind "archive_request"
 with archive: {card_id, state: "checking"}: answer it with aveline
 archive (--help says how). Their tap on the card is a line of kind
 "archive_answer" with archive: {card_id, outcome: archived | kept |
-cancelled}; your own card is "archive_card". None is an approval.
+cancelled | archived_from_bar (the thread's own Archive button, while
+the card waited)}; your own card is "archive_card". None is an approval.
 
 A person's review of a grid of mocks (aveline send --help) is their
 message line, kind "text", with one more field, review:

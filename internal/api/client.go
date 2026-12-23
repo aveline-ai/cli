@@ -57,11 +57,14 @@ func (c *Client) AgentPath(p string) string {
 // Error is a failure: the server's error object, or one of the
 // client's own (code network_error after the retries).
 type Error struct {
-	Code       string         `json:"code"`
-	Message    string         `json:"message"`
-	Details    map[string]any `json:"details,omitempty"`
-	HTTPStatus int            `json:"-"`
-	Raw        []byte         `json:"-"`
+	Code    string         `json:"code"`
+	Message string         `json:"message"`
+	Details map[string]any `json:"details,omitempty"`
+	// RetryAfterS is how long the server says to wait (a 429's
+	// `retry_after_s`), when it says.
+	RetryAfterS *float64 `json:"retry_after_s,omitempty"`
+	HTTPStatus  int      `json:"-"`
+	Raw         []byte   `json:"-"`
 }
 
 func (e *Error) Error() string { return e.Code + ": " + e.Message }
@@ -136,8 +139,27 @@ func (c *Client) send(ctx context.Context, method, path string, body []byte, cty
 	return c.do(ctx, method, path, body, ctype, true)
 }
 
+// window is how long the retries that are left would wait in all.
+func window(attempt int) time.Duration {
+	var d time.Duration
+	for i := attempt; i < len(Retries); i++ {
+		d += Retries[i]
+	}
+	return d
+}
+
+// hopeless says a 429 will not pass within the retries that are left:
+// the server named a wait (`retry_after_s`) longer than all of them
+// together. Retrying then only makes the caller wait for the same
+// answer (an hourly limit, a day's budget).
+func hopeless(e *Error, attempt int) bool {
+	return e.HTTPStatus == 429 && e.RetryAfterS != nil &&
+		time.Duration(*e.RetryAfterS*float64(time.Second)) > window(attempt)
+}
+
 // do retries the network, 5xx and 429 (the waits in Retries), and
-// answers the last try.
+// answers the last try. A 429 that names a wait longer than the retries
+// left is answered at once.
 func (c *Client) do(ctx context.Context, method, path string, body []byte, ctype string, envelope bool) ([]byte, *Error) {
 	var last *Error
 	for attempt := 0; ; attempt++ {
@@ -153,7 +175,7 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, ctype
 			b, e := parseOK(status, raw)
 			return b, e
 		}
-		if attempt >= len(Retries) || ctx.Err() != nil {
+		if attempt >= len(Retries) || ctx.Err() != nil || hopeless(last, attempt) {
 			if last.HTTPStatus == 0 {
 				last.Message = fmt.Sprintf("%s %s failed after %d tries: %s", method, path, attempt+1, last.Message)
 			}

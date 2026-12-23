@@ -873,6 +873,48 @@ func TestArchiveRefusals(t *testing.T) {
 	assert.Equal(t, ExitNotFound, run(t, "archive", "withdraw", "--thread", "7").code)
 }
 
+// A 429 that names a wait the retries cannot outlast is told at once:
+// the general policy (internal/api), seen here at the archive door's
+// hourly limit.
+func TestALimitLongerThanTheRetriesIsNotRetried(t *testing.T) {
+	hour := `{"ok":false,"error":{"code":"archive_limited","message":"30 archive cards an hour at most.","retry_after_s":3600}}`
+	f := newFake(t).on("POST /archive-cards", 429, hour)
+	home(t, f)
+	r := run(t, "archive", "--thread", "7", "--summary", "Done.")
+	assert.Equal(t, ExitNetwork, r.code)
+	assert.Equal(t, "archive_limited", errCode(t, r))
+	assert.Equal(t, 1, f.count(), "sent once: an hour's wait is not retried for half a minute")
+	assert.NotContains(t, r.stderr, "again in")
+
+	// A wait the retries can outlast, and a 429 that names none, are retried as before.
+	for _, body := range []string{
+		`{"ok":false,"error":{"code":"rate_limited","message":"Slow down.","retry_after_s":0.001}}`,
+		`{"ok":false,"error":{"code":"rate_limited","message":"Slow down."}}`,
+	} {
+		f := newFake(t).on("POST /archive-cards", 429, body).on("POST /archive-cards", 201, `{"ok":true,"card_id":4,"state":"ready"}`)
+		home(t, f)
+		r := run(t, "archive", "--thread", "7", "--summary", "Done.")
+		assert.Equal(t, 0, r.code, r.stderr)
+		assert.Equal(t, 2, f.count())
+	}
+
+	// Partway through the retries the window is what is left of them.
+	f = newFake(t).on("POST /archive-cards", 429, `{"ok":false,"error":{"code":"rate_limited","message":"Slow down.","retry_after_s":0.02}}`)
+	home(t, f)
+	api.Retries = []time.Duration{30 * time.Millisecond, time.Millisecond}
+	assert.Equal(t, ExitNetwork, run(t, "archive", "--thread", "7", "--summary", "Done.").code)
+	assert.Equal(t, 2, f.count(), "20 ms fits the 31 ms of retries at first, and not the 1 ms left after one")
+}
+
+func TestArchiveHelpSaysItsExits(t *testing.T) {
+	home(t, nil)
+	for _, args := range [][]string{{"archive", "--help"}, {"archive", "withdraw", "--help"}} {
+		out := strings.Join(strings.Fields(run(t, args...).stdout), " ")
+		assert.Contains(t, out, "8 (a builder: not a thread it owns)", "%v", args)
+		assert.NotContains(t, out, "not your thread", "%v", args)
+	}
+}
+
 func TestArchiveHelpSaysOnlyAPersonArchives(t *testing.T) {
 	home(t, nil)
 	r := run(t, "archive", "--help")
