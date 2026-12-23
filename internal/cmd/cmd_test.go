@@ -906,6 +906,115 @@ func TestALimitLongerThanTheRetriesIsNotRetried(t *testing.T) {
 	assert.Equal(t, 2, f.count(), "20 ms fits the 31 ms of retries at first, and not the 1 ms left after one")
 }
 
+// Finding threads: the list's three views and the search, as the doors
+// read them.
+func TestThreadsListsAndSearches(t *testing.T) {
+	list := `{"ok":true,"threads":[],"more":null}`
+	found := `{"ok":true,"threads":[{"id":7,"title":"doc-pins","matched_in":["question"]}],"more":null,"matched":"all","count":1,"in":"all"}`
+
+	for _, c := range []struct {
+		args  []string
+		query string
+		body  string
+	}{
+		{[]string{"threads"}, "", list},
+		{[]string{"threads", "--archived"}, "archived=1", list},
+		{[]string{"threads", "--all"}, "archived=all", list},
+		{[]string{"threads", "--all", "--before", "5_7"}, "archived=all&before=5_7", list},
+		{[]string{"threads", "--q", "how do I pin"}, "q=how+do+I+pin", found},
+		{[]string{"threads", "--q", "  pin  ", "--all"}, "archived=all&q=pin", found},
+		{[]string{"threads", "--q", "pin", "--archived"}, "archived=1&q=pin", found},
+	} {
+		f := newFake(t).on("GET /threads", 200, c.body)
+		home(t, f)
+		r := run(t, c.args...)
+		assert.Equal(t, 0, r.code, "%v: %s", c.args, r.stderr)
+		assert.Equal(t, c.query, f.last().Query, "%v", c.args)
+		assert.Equal(t, c.body+"\n", r.stdout, "the answer is printed as it came")
+	}
+}
+
+func TestThreadsFlagsThatMakeNoSense(t *testing.T) {
+	f := newFake(t).on("GET /threads", 200, `{"ok":true,"threads":[],"more":null}`)
+	home(t, f)
+	for _, args := range [][]string{
+		{"threads", "--archived", "--all"},
+		{"threads", "--q", ""},
+		{"threads", "--q", "   "},
+		{"threads", "--q", "pin", "--before", "5_7"},
+		{"threads", "--before", "seven"},
+		{"threads", "pin"},
+	} {
+		r := run(t, args...)
+		assert.Equal(t, ExitUsage, r.code, "%v", args)
+		assert.Empty(t, r.stdout, "%v", args)
+	}
+	assert.Equal(t, 0, f.count(), "none of them reached the server")
+}
+
+// An instance from before the search reads no q and answers with its
+// list: the CLI says so and does not print a list as if it were what
+// was found.
+func TestThreadsSearchOnAnInstanceBeforeIt(t *testing.T) {
+	f := newFake(t).on("GET /threads", 200, `{"ok":true,"threads":[{"id":1,"title":"unrelated"}],"more":null}`)
+	home(t, f)
+	r := run(t, "threads", "--q", "pin", "--all")
+	assert.Equal(t, ExitRefused, r.code)
+	assert.Empty(t, r.stdout)
+	assert.Equal(t, "search_unknown", errCode(t, r))
+
+	// A search that finds nothing is still a search's answer.
+	f = newFake(t).on("GET /threads", 200, `{"ok":true,"threads":[],"more":null,"matched":"any","count":0,"in":"open"}`)
+	home(t, f)
+	r = run(t, "threads", "--q", "zebra")
+	assert.Equal(t, 0, r.code, r.stderr)
+	assert.Contains(t, r.stdout, `"count":0`)
+}
+
+// The search's limits: sixty a minute is told at once when the wait is
+// longer than the retries (the general 429 rule), and a slow or busy
+// search is retried.
+func TestThreadsSearchLimits(t *testing.T) {
+	f := newFake(t).on("GET /threads", 429, `{"ok":false,"error":{"code":"search_limited","message":"60 searches a minute: wait a moment and search again.","retry_after_s":41}}`)
+	home(t, f)
+	r := run(t, "threads", "--q", "pin")
+	assert.Equal(t, ExitNetwork, r.code)
+	assert.Equal(t, "search_limited", errCode(t, r))
+	assert.Equal(t, 1, f.count())
+
+	f = newFake(t).
+		on("GET /threads", 429, `{"ok":false,"error":{"code":"search_busy","message":"Too many searches are running: try again in a moment.","retry_after_s":0.001}}`).
+		on("GET /threads", 200, `{"ok":true,"threads":[],"more":null,"matched":"all","count":0,"in":"open"}`)
+	home(t, f)
+	r = run(t, "threads", "--q", "pin")
+	assert.Equal(t, 0, r.code, r.stderr)
+	assert.Equal(t, 2, f.count())
+
+	f = newFake(t).on("GET /threads", 422, `{"ok":false,"error":{"code":"validation_failed","message":"200 characters at most."}}`)
+	home(t, f)
+	r = run(t, "threads", "--q", strings.Repeat("a", 201))
+	assert.Equal(t, ExitRefused, r.code)
+}
+
+// questions prints what the door says: a thread's question is marked as
+// one, with its reference.
+func TestQuestionsAnswerFromThreadsToo(t *testing.T) {
+	body := `{"ok":true,"questions":[{"question":"How do I pin a doc?","parts":["How do I ","pin"," a doc?"],"kind":"thread","thread_id":12,"ref":"#12","title":"doc-pins","archived":true},{"question":"How do I pin a view?","parts":["How do I ","pin"," a view?"],"kind":"doc","slug":"pins","title":"Pins"}],"matched":"all"}`
+	f := newFake(t).on("GET /doc-questions", 200, body)
+	home(t, f)
+	r := run(t, "questions", "--q", "pin")
+	assert.Equal(t, 0, r.code, r.stderr)
+	assert.Equal(t, "q=pin", f.last().Query)
+	assert.Equal(t, body+"\n", r.stdout)
+
+	help := strings.Join(strings.Fields(run(t, "questions", "--help").stdout), " ")
+	assert.Contains(t, help, `kind "thread" is one a thread answers`)
+	assert.Contains(t, help, "name it in a message by its ref, #ID")
+	threads := strings.Join(strings.Fields(run(t, "threads", "--help").stdout), " ")
+	assert.Contains(t, threads, "never a message's words")
+	assert.Contains(t, threads, "a finished thread is found with --all or --archived")
+}
+
 func TestArchiveHelpSaysItsExits(t *testing.T) {
 	home(t, nil)
 	for _, args := range [][]string{{"archive", "--help"}, {"archive", "withdraw", "--help"}} {
