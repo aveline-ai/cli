@@ -110,7 +110,7 @@ func (a *app) root() *cobra.Command {
 		a.loginCmd(), a.logoutCmd(), a.whoamiCmd(), a.profilesCmd(),
 		a.waitCmd(), a.sendCmd(), a.statusCmd(), a.askCmd(), a.renameCmd(), a.threadCmd(), a.threadsCmd(), a.fileCmd(),
 		a.approvalCmd(), a.approvedCmd(), a.spendCmd(), a.withdrawCmd(), a.handoverCmd(),
-		a.releaseCmd(), a.releasesCmd(),
+		a.releaseCmd(), a.releasesCmd(), a.archiveCmd(),
 		a.orientationCmd(), a.questionsCmd(), a.docsCmd(), a.docCmd(), a.tagsCmd(), a.tagCmd(), a.viewsCmd(), a.viewCmd(), a.boardCmd(),
 		a.connectionsCmd(), a.queriesCmd(), a.queryCmd(),
 		a.skillsCmd(),
