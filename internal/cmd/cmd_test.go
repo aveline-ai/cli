@@ -1302,15 +1302,17 @@ func TestSearchForAThread(t *testing.T) {
 	}
 }
 
-// The instance's refusals of a search's thread: another agent's, and one
-// that is not there.
-func TestSearchForAThreadRefused(t *testing.T) {
-	f := newFake(t).on("GET /docs", 403, `{"ok":false,"error":{"code":"not_your_thread","message":"That thread is another agent's: read it, but do not write in it."}}`)
+// A thread the agent only reads: the search answers and says no line
+// was left (printed as it came). A thread that is not there is refused.
+func TestSearchForAThreadNotRecordedOrRefused(t *testing.T) {
+	body := `{"ok":true,"docs":[],"more":null,"answers":[],"matched":"all","recorded":false}`
+	f := newFake(t).on("GET /docs", 200, body)
 	home(t, f)
 	r := run(t, "docs", "--q", "crop", "--thread", "12")
-	assert.Equal(t, ExitKind, r.code)
-	assert.Equal(t, "not_your_thread", errCode(t, r))
-	assert.Empty(t, r.stdout)
+	assert.Equal(t, 0, r.code, r.stderr)
+	assert.Equal(t, body+"\n", r.stdout)
+	help := strings.Join(strings.Fields(run(t, "docs", "--help").stdout), " ")
+	assert.Contains(t, help, "the answer then says recorded: false")
 
 	f = newFake(t).on("GET /threads", 404, `{"ok":false,"error":{"code":"not_found","message":"Nothing is here."}}`)
 	home(t, f)

@@ -98,8 +98,10 @@ const searchThreadHelp = `--thread T (with --q): the thread this search is for, 
 in. The answer is the same; the thread's people see a quiet line there
 saying what you searched and how many it found, so they can see how you
 found your answer. It is not a message: nobody is notified and no agent
-receives it. Pass it whenever you search while working a thread. Exits 8
-for another agent's thread, 4 for one that is not there.`
+receives it. Pass it whenever you search while working a thread. A thread
+that is another agent's (one you only read) still answers the search and
+leaves no line: the answer then says recorded: false. Exits 4 for a
+thread that is not there.`
 
 const searchThreadFlag = "The thread this search is for: its people see what was searched (with --q)."
 
@@ -162,7 +164,7 @@ area:api in either status. --view lists through a saved view (its --column,
 
 ` + searchThreadHelp + `
 
-Reference a doc in a message as #doc:<slug>. Exits 2, 4, 8.`,
+Reference a doc in a message as #doc:<slug>. Exits 2, 4.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			for _, t := range tags {
