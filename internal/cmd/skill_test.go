@@ -492,6 +492,7 @@ func TestWhoamiTellsThePersonAboutTheSkillAndIsQuietWhenCurrent(t *testing.T) {
 	out, _ := whoamiIn(t, sub)
 	assert.Equal(t, map[string]any{
 		"state": "missing", "installed_version": nil, "version": float64(skillVersion), "path": path,
+		"where":   "repo",
 		"install": "aveline skill install",
 		"tell":    "This project has no using-aveline skill for Claude Code. A person can add it with `aveline skill install`. " + ask,
 	}, out["skill"])
@@ -612,6 +613,87 @@ func TestWhoamiNeverFailsForTheSkill(t *testing.T) {
 	r := runIn(t, sub, "", "whoami")
 	assert.Equal(t, 0, r.code, r.stderr)
 	assert.Equal(t, 0, runIn(t, sub, "", "--help").code)
+}
+
+// A copy this CLI cannot vouch for is spoken for in either place, a
+// current copy in the other or not: a session may load that one.
+func TestAnUnvouchedCopyBesideACurrentOneIsStillSaid(t *testing.T) {
+	root, sub, userHome := scratch(t)
+	f := newFake(t).on("GET /whoami", 200, whoamiBody)
+	_, err := configSaveFor(f)
+	require.NoError(t, err)
+	repoPath := filepath.Join(root, filepath.FromSlash(skillRel))
+	userPath := filepath.Join(userHome, filepath.FromSlash(skillRel))
+	const ask = "Tell the person; do not run it yourself unless they ask."
+
+	// Edited in the user's folder, current in the project.
+	require.Equal(t, 0, runIn(t, sub, "", "skill", "install").code)
+	require.Equal(t, 0, runIn(t, sub, "", "skill", "install", "--user").code)
+	require.NoError(t, os.WriteFile(userPath, []byte(skillFile()+"mine\n"), 0o644))
+	st := runIn(t, sub, "", "skill", "status")
+	assert.Equal(t, ExitOutOfSync, st.code)
+	assert.Equal(t, false, one(t, st)["current"])
+	out, _ := whoamiIn(t, sub)
+	skill := out["skill"].(map[string]any)
+	assert.Equal(t, "edited", skill["state"])
+	assert.Equal(t, "user", skill["where"])
+	assert.Equal(t, userPath, skill["path"])
+	assert.Equal(t, "aveline skill install --user --force", skill["install"])
+	assert.Contains(t, skill["tell"], "The project's copy is current, but by Claude Code's documentation a personal skill wins over a project skill of the same name, so this is the one your sessions load.")
+	assert.Contains(t, skill["tell"], ask)
+	assert.Contains(t, runIn(t, sub, "", "--help").stdout, "so this is the one your sessions load")
+
+	// Edited in the project, current in the user's folder.
+	require.Equal(t, 0, runIn(t, sub, "", "skill", "install", "--user", "--force").code)
+	require.NoError(t, os.WriteFile(repoPath, []byte(skillFile()+"mine\n"), 0o644))
+	assert.Equal(t, ExitOutOfSync, runIn(t, sub, "", "skill", "status").code)
+	out, _ = whoamiIn(t, sub)
+	skill = out["skill"].(map[string]any)
+	assert.Equal(t, "edited", skill["state"])
+	assert.Equal(t, "repo", skill["where"])
+	assert.Equal(t, repoPath, skill["path"])
+	assert.Contains(t, skill["tell"], "other people's sessions in this project load this one")
+
+	// A claim of a later version in the project, current in the user's.
+	require.NoError(t, os.WriteFile(repoPath, []byte(signed(versioned(skillFile(), 9))), 0o644))
+	out, _ = whoamiIn(t, sub)
+	skill = out["skill"].(map[string]any)
+	assert.Equal(t, "unknown", skill["state"])
+	assert.Equal(t, "repo", skill["where"])
+	assert.Contains(t, skill["tell"], "other people's sessions in this project load this one")
+
+	// Both current: quiet, and current.
+	require.Equal(t, 0, runIn(t, sub, "", "skill", "install", "--force").code)
+	assert.Equal(t, 0, runIn(t, sub, "", "skill", "status").code)
+	out, _ = whoamiIn(t, sub)
+	assert.NotContains(t, out, "skill")
+}
+
+// A way to the file that is blocked by a symlink is not offered --force,
+// which is refused there too: the command named is --dir.
+func TestABlockedWayNamesDirNotForce(t *testing.T) {
+	root, sub, _ := scratch(t)
+	f := newFake(t).on("GET /whoami", 200, whoamiBody)
+	_, err := configSaveFor(f)
+	require.NoError(t, err)
+	outside, _ := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, os.Symlink(outside, filepath.Join(root, ".claude")))
+
+	out, _ := whoamiIn(t, sub)
+	skill := out["skill"].(map[string]any)
+	assert.Equal(t, "edited", skill["state"])
+	assert.Equal(t, "repo", skill["where"])
+	assert.Equal(t, "aveline skill install --dir PATH", skill["install"])
+	assert.Contains(t, skill["tell"], "is a symlink")
+	assert.Contains(t, skill["tell"], "A person can name the real skills folder with `aveline skill install --dir PATH`.")
+	assert.NotContains(t, skill["tell"], "--force")
+	help := runIn(t, sub, "", "--help").stdout
+	line := help[strings.Index(help, "For a person, not a step of yours"):]
+	line = line[:strings.Index(line, "\n")]
+	assert.Contains(t, line, "aveline skill install --dir PATH")
+	assert.NotContains(t, line, "--force")
+	assert.Equal(t, ExitRefused, runIn(t, sub, "", "skill", "install", "--force").code, "which is why")
+	assert.Empty(t, files(t, outside))
 }
 
 // Only the root help looks for the skill: building the commands, and
