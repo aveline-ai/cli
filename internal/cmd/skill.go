@@ -21,24 +21,36 @@ import (
 // parts, never read from a server, a profile or a file, and it is
 // written to exactly one file, <skills folder>/using-aveline/SKILL.md.
 //
-// skillVersion is bumped whenever the file's text changes (a test holds
-// the text of each version to its checksum), so that an installed copy
-// can be told from a newer one.
+// skillVersion is bumped whenever the file's text changes, and the new
+// version's checksum added to skillSums (a test fails otherwise), so
+// that an installed copy is known by its text.
 
 const skillName = "using-aveline"
 
 const skillVersion = 1
 
-const skillDescription = "Use whenever you work in a project that has an Aveline workspace (a .aveline file in the repository, or an aveline CLI profile) and you are about to answer a question, ask a person something or start a piece of work, or you have just learned or decided something worth keeping. Covers the session start, searching the workspace's docs and threads first, and leaving what you found easier to find."
+const skillDescription = "Use whenever you work in a project that has a .aveline file (or the person says this project uses Aveline) and you are about to answer a question, ask a person something or start a piece of work, or you have just learned or decided something worth keeping. Covers the session start, searching the workspace's docs and threads first, and leaving what you found easier to find."
 
 const skillNote = "This file is the text of `aveline guide`, written by `aveline skill install`.\n" +
 	"Do not edit it: `aveline skill status` says when the CLI holds a newer one,\n" +
 	"and `aveline skill install` brings it."
 
-// skillUnsigned is the file without its checksum line.
+// skillSums is the checksum of every version of the skill that was
+// released (of the file without its checksum line), this version's
+// included. A file is this tool's only when its text is one of these:
+// what a file says of itself proves nothing. A test holds this
+// version's text to its sum here, so the text cannot change without
+// the version; a released version's sum is never edited.
+var skillSums = map[int]string{
+	1: "bcd97187c8bcad604d732631f4e83438db44ff9da72e72deb839d505dfaf079b",
+}
+
+// skillUnsigned is the file without its checksum line. The version and
+// the checksum sit under metadata, so that the top level of the
+// frontmatter is only what every skill reader accepts.
 func skillUnsigned() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "---\nname: %s\ndescription: %s\nversion: %d\n---\n\n", skillName, skillDescription, skillVersion)
+	fmt.Fprintf(&b, "---\nname: %s\ndescription: %s\nmetadata:\n  version: \"%d\"\n---\n\n", skillName, skillDescription, skillVersion)
 	b.WriteString("# Using Aveline\n\n" + guideShort + "\n\n" + guideIntro + "\n\n" + skillNote + "\n")
 	for _, p := range guideParts {
 		b.WriteString("\n## " + p.title + "\n\n" + p.body + "\n")
@@ -52,26 +64,25 @@ func skillSum(unsigned string) string {
 }
 
 // skillFile is the file as it is installed: the checksum of the rest of
-// it on a line of its frontmatter, after the version, so that a copy
-// edited since is told from one this tool wrote.
+// it on a line of its metadata, after the version.
 func skillFile() string {
 	unsigned := skillUnsigned()
-	mark := fmt.Sprintf("version: %d\n", skillVersion)
-	return strings.Replace(unsigned, mark, mark+"checksum: sha256:"+skillSum(unsigned)+"\n", 1)
+	mark := fmt.Sprintf("  version: \"%d\"\n", skillVersion)
+	return strings.Replace(unsigned, mark, mark+"  checksum: sha256:"+skillSum(unsigned)+"\n", 1)
 }
 
 var (
-	skillSumRe     = regexp.MustCompile(`(?m)^checksum: sha256:([0-9a-f]{64})\n`)
-	skillVersionRe = regexp.MustCompile(`(?m)^version: ([0-9]{1,9})\n`)
+	skillSumRe     = regexp.MustCompile(`(?m)^  checksum: sha256:([0-9a-f]{64})\n`)
+	skillVersionRe = regexp.MustCompile(`(?m)^  version: "([0-9]{1,9})"\n`)
 )
 
 // The states of a place where the skill may be.
 const (
 	skillMissing = "missing" // no file there
-	skillCurrent = "current" // this binary's text
-	skillOlder   = "older"   // an earlier version this tool wrote, untouched
-	skillNewer   = "newer"   // a later version a newer CLI wrote, untouched
-	skillEdited  = "edited"  // not this tool's, or changed since it was written
+	skillCurrent = "current" // this binary's text, to the byte
+	skillOlder   = "older"   // the text of an earlier version this tool released
+	skillUnknown = "unknown" // claims a later version: this CLI cannot vouch for it
+	skillEdited  = "edited"  // not this tool's text, of any version it knows
 )
 
 type skillFound struct {
@@ -80,12 +91,20 @@ type skillFound struct {
 	Version   int    `json:"version"`
 	Path      string `json:"path"`
 	Reason    string `json:"reason,omitempty"`
+	// blocked: the way to the file cannot be written (a symlink, a file
+	// where a folder should be), which --force does not change.
+	blocked bool
 }
 
-// readSkill says what a file's text is: this tool's (with its version)
-// or not, and why not.
+// readSkill says what a file's text is. It is this tool's only when its
+// text is, to the byte, a version this binary knows: the version and
+// the checksum a file states are read to say which, never trusted.
 func readSkill(text string) (state string, installed *int, reason string) {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
+	if text == skillFile() {
+		v := skillVersion
+		return skillCurrent, &v, ""
+	}
 	end := strings.Index(text, "\n---\n")
 	if !strings.HasPrefix(text, "---\n") || end < 0 {
 		return skillEdited, nil, "it has no frontmatter: aveline skill install did not write it"
@@ -94,20 +113,17 @@ func readSkill(text string) (state string, installed *int, reason string) {
 	sum := skillSumRe.FindStringSubmatch(head)
 	ver := skillVersionRe.FindStringSubmatch(head)
 	if sum == nil || ver == nil {
-		return skillEdited, nil, "it has no version and checksum: aveline skill install did not write it"
+		return skillEdited, nil, "it states no version and checksum: aveline skill install did not write it"
 	}
 	v, _ := strconv.Atoi(ver[1])
-	if skillSum(strings.Replace(text, sum[0], "", 1)) != sum[1] {
-		return skillEdited, &v, "it was edited since aveline skill install wrote it (its checksum does not match)"
+	if v > skillVersion {
+		return skillUnknown, &v, fmt.Sprintf("it claims version %d: this CLI (version %d) cannot vouch for it", v, skillVersion)
 	}
-	switch {
-	case text == skillFile():
-		return skillCurrent, &v, ""
-	case v > skillVersion:
-		return skillNewer, &v, "a newer aveline wrote it: upgrade this CLI"
-	default:
+	actual := skillSum(strings.Replace(text, sum[0], "", 1))
+	if known, ok := skillSums[v]; ok && v < skillVersion && actual == known && sum[1] == known {
 		return skillOlder, &v, ""
 	}
+	return skillEdited, &v, fmt.Sprintf("its text is not version %d as aveline skill install wrote it: edited since, or not this tool's", v)
 }
 
 // skillPlace is a skills folder: an anchor that exists (a repository's
@@ -144,7 +160,7 @@ func (p skillPlace) walk(make bool) (bool, error) {
 		case err != nil:
 			return false, fmt.Errorf("cannot read %s: %s", at, reason(err))
 		case info.Mode()&os.ModeSymlink != 0:
-			return false, fmt.Errorf("%s is a symlink: this tool does not write through one (name the real folder with --dir)", at)
+			return false, fmt.Errorf("%s is a symlink, and this tool never writes through one: name the real skills folder with --dir", at)
 		case !info.IsDir():
 			return false, fmt.Errorf("%s is not a folder", at)
 		}
@@ -165,7 +181,7 @@ func (p skillPlace) find() skillFound {
 	f := skillFound{State: skillMissing, Version: skillVersion, Path: p.path()}
 	there, err := p.walk(false)
 	if err != nil {
-		f.State, f.Reason = skillEdited, err.Error()
+		f.State, f.Reason, f.blocked = skillEdited, err.Error(), true
 		return f
 	}
 	if !there {
@@ -233,7 +249,7 @@ func repoRoot(dir string) (string, bool) {
 		return "", false
 	}
 	for {
-		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+		if isGit(filepath.Join(dir, ".git")) {
 			return dir, true
 		}
 		up := filepath.Dir(dir)
@@ -242,6 +258,22 @@ func repoRoot(dir string) (string, bool) {
 		}
 		dir = up
 	}
+}
+
+// isGit says a .git is a repository's: a folder, or a worktree's or a
+// submodule's gitfile ("gitdir: ..."). Any other file named .git is not.
+func isGit(path string) bool {
+	info, err := os.Lstat(path)
+	switch {
+	case err != nil:
+		return false
+	case info.IsDir():
+		return true
+	case !info.Mode().IsRegular() || info.Size() > 1<<16:
+		return false
+	}
+	raw, err := os.ReadFile(path)
+	return err == nil && strings.HasPrefix(string(raw), "gitdir: ")
 }
 
 // repoSkills is the project's skills folder, .claude/skills under the
@@ -253,62 +285,101 @@ func repoSkills(cwd string) (skillPlace, bool) {
 
 // userSkills is the user's own skills folder: ~/.claude/skills, or
 // $CLAUDE_CONFIG_DIR/skills where Claude Code is told to keep its folder
-// elsewhere.
-func userSkills() (skillPlace, bool) {
-	if dir := os.Getenv("CLAUDE_CONFIG_DIR"); dir != "" && filepath.IsAbs(dir) {
-		return skillPlace{anchor: filepath.Dir(dir), under: []string{filepath.Base(dir), "skills"}}, true
+// elsewhere. A CLAUDE_CONFIG_DIR that is not an absolute path to a
+// folder below the root is refused in words, never guessed at.
+func userSkills() (skillPlace, error) {
+	if dir := os.Getenv("CLAUDE_CONFIG_DIR"); dir != "" {
+		clean := filepath.Clean(dir)
+		if !filepath.IsAbs(clean) || filepath.Dir(clean) == clean {
+			return skillPlace{}, fmt.Errorf("$CLAUDE_CONFIG_DIR is %q: it must be an absolute path to a folder (and not the root). Unset it, or name the skills folder with --dir", dir)
+		}
+		return skillPlace{anchor: filepath.Dir(clean), under: []string{filepath.Base(clean), "skills"}}, nil
 	}
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" || !filepath.IsAbs(home) {
-		return skillPlace{}, false
+		return skillPlace{}, errors.New("no home folder is known: name the skills folder with --dir")
 	}
-	return skillPlace{anchor: home, under: []string{".claude", "skills"}}, true
+	return skillPlace{anchor: home, under: []string{".claude", "skills"}}, nil
 }
 
-// skillWanted says whether the skill is missing or older in every place
-// Claude Code would load it from here, and where to say so: the
-// project's folder when this is a repository, else the user's. A copy
-// that is current, newer or edited anywhere is somebody's choice: quiet.
-// It reads only, and never fails.
-func skillWanted(cwd string) (found skillFound, wanted bool) {
+// skillAdvice is what whoami and the root help say of the skill here,
+// for the agent to tell a person: installing writes into a person's
+// repository or their own Claude folder, which is theirs to decide.
+type skillAdvice struct {
+	found   skillFound
+	install string // the command a person would run
+	tell    string
+}
+
+// skillWanted looks where Claude Code would load the skill from here
+// (this repository's folder, the user's) and says whether a person
+// should hear of it: no place holds this binary's text, or a place
+// holds a file this CLI cannot vouch for. It reads only, and never
+// fails.
+func skillWanted(cwd string) (advice skillAdvice, wanted bool) {
 	defer func() {
 		if recover() != nil {
-			wanted = false
+			advice, wanted = skillAdvice{}, false
 		}
 	}()
-	var places []skillFound
-	if p, ok := repoSkills(cwd); ok {
-		places = append(places, p.find())
+	type at struct {
+		found   skillFound
+		install string
 	}
-	if p, ok := userSkills(); ok {
-		places = append(places, p.find())
+	var places []at
+	if p, ok := repoSkills(cwd); ok {
+		places = append(places, at{p.find(), "aveline skill install"})
+	}
+	if p, err := userSkills(); err == nil {
+		places = append(places, at{p.find(), "aveline skill install --user"})
 	}
 	if len(places) == 0 {
-		return skillFound{}, false
+		return skillAdvice{}, false
 	}
-	for _, f := range places {
-		if f.State != skillMissing && f.State != skillOlder {
-			return skillFound{}, false
+	pick := func(state string) *at {
+		for i := range places {
+			if places[i].found.State == state {
+				return &places[i]
+			}
 		}
+		return nil
 	}
-	for _, f := range places {
-		if f.State == skillOlder {
-			return f, true
-		}
+	const ask = " Tell the person; do not run it yourself unless they ask."
+	if p := pick(skillUnknown); p != nil {
+		return skillAdvice{p.found, p.install + " --force", fmt.Sprintf(
+			"The using-aveline skill at %s claims version %d, which this CLI (version %d) cannot vouch for: do not rely on its text. A person can upgrade the CLI, or replace the file with `%s --force`.%s",
+			p.found.Path, *p.found.Installed, skillVersion, p.install, ask)}, true
 	}
-	return places[0], true
+	if pick(skillCurrent) != nil {
+		return skillAdvice{}, false
+	}
+	if p := pick(skillEdited); p != nil {
+		return skillAdvice{p.found, p.install + " --force", fmt.Sprintf(
+			"The using-aveline skill at %s is not the text this CLI wrote (%s): this CLI cannot vouch for it. If that is not meant, a person can replace it with `%s --force`.%s",
+			p.found.Path, p.found.Reason, p.install, ask)}, true
+	}
+	if p := pick(skillOlder); p != nil {
+		return skillAdvice{p.found, p.install, fmt.Sprintf(
+			"The using-aveline skill at %s is version %d and this CLI has version %d. A person can bring it up with `%s`.%s",
+			p.found.Path, *p.found.Installed, skillVersion, p.install, ask)}, true
+	}
+	p := places[0]
+	where := "This project has"
+	if p.install != "aveline skill install" {
+		where = "This is not a git repository, and your own Claude folder has"
+	}
+	return skillAdvice{p.found, p.install, fmt.Sprintf(
+		"%s no using-aveline skill for Claude Code. A person can add it with `%s`.%s", where, p.install, ask)}, true
 }
 
-// skillLine is the line START HERE gains when the skill is wanted.
+// skillLine is the one line the root help says of the skill, after
+// START HERE and apart from it, when a person should hear of it.
 func skillLine(cwd string) string {
-	f, wanted := skillWanted(cwd)
+	advice, wanted := skillWanted(cwd)
 	if !wanted {
 		return ""
 	}
-	if f.State == skillOlder {
-		return fmt.Sprintf("  aveline skill install   the using-aveline skill here is version %d and this CLI has %d: bring it up\n", *f.Installed, f.Version)
-	}
-	return "  aveline skill install   Claude Code has no using-aveline skill here: write it (aveline skill --help)\n"
+	return "\nFor a person, not a step of yours: " + advice.tell + "\n"
 }
 
 const skillOther = "Not `aveline skills` (plural), which is the deployer's: it sends a\nproject's own .claude/skills to the workspace's Skills page."
@@ -357,9 +428,9 @@ func (a *app) skillTarget(user bool, dir string) (skillPlace, string, error) {
 		}
 		return skillPlace{anchor: abs}, "dir", nil
 	case user:
-		p, ok := userSkills()
-		if !ok {
-			return skillPlace{}, "", usage("no home folder is known: name the skills folder with --dir")
+		p, err := userSkills()
+		if err != nil {
+			return skillPlace{}, "", usage("%s", err)
 		}
 		return p, "user", nil
 	default:
@@ -388,16 +459,22 @@ nothing else: no settings, no CLAUDE.md, no other skill.
   --dir PATH   a skills folder you name (it must exist).
 
 Prints {ok, action, path, version, installed_version, where}. action is
-"installed" (nothing was there), "upgraded" (an older version this tool
-wrote), "unchanged" (already this version: nothing written) or
-"replaced" (--force). A file there that this tool did not write, or
-that was edited since, or that a newer CLI wrote, is left alone and
-refused (exit 5, saying why) unless --force. The text is this CLI's
-own; the folders are made when missing; a symlink on the way is never
-written through.
+"installed" (nothing was there), "upgraded" (the text of an older
+version this tool released), "unchanged" (already this version: nothing
+written) or "replaced" (--force; replaced: {state, reason} says what
+was there). A file whose text is not one this CLI released (edited, or
+never this tool's), or that claims a later version than this CLI has,
+is left alone and refused (exit 5, saying why) unless --force. What a
+file says of its own version proves nothing: only its text does. The
+text written is this CLI's own; the folders are made when missing; a
+symlink on the way is never written through, with --force either.
 
-Exits 0, 2 (not in a repository, a bad flag), 5 (refused: the file is
-not this tool's to replace; a folder that cannot be written).
+Installing writes into a person's repository or their own Claude
+folder: an agent runs it when a person asks, not by itself.
+
+Exits 0, 2 (not in a repository, a bad flag or $CLAUDE_CONFIG_DIR), 5
+(refused: the file is not this tool's to replace; a folder that cannot
+be written).
 
 ` + skillOther,
 		Args: cobra.NoArgs,
@@ -416,6 +493,9 @@ not this tool's to replace; a folder that cannot be written).
 			case skillOlder:
 				action = "upgraded"
 			default:
+				if was.blocked {
+					return fail(ExitRefused, "skill_blocked", "Nothing was written: %s.", was.Reason)
+				}
 				if !force {
 					return fail(ExitRefused, "skill_"+was.State, "%s was left as it is: %s. Pass --force to replace it with this CLI's version %d.", was.Path, was.Reason, skillVersion)
 				}
@@ -426,10 +506,14 @@ not this tool's to replace; a folder that cannot be written).
 					return fail(ExitRefused, "skill_unwritable", "%s", err)
 				}
 			}
-			out, _ := json.Marshal(map[string]any{
+			m := map[string]any{
 				"ok": true, "action": action, "path": was.Path, "version": skillVersion,
 				"installed_version": was.Installed, "where": where,
-			})
+			}
+			if action == "replaced" {
+				m["replaced"] = map[string]any{"state": was.State, "reason": was.Reason}
+			}
+			out, _ := json.Marshal(m)
 			return a.print(out)
 		},
 	}
@@ -448,14 +532,16 @@ func (a *app) skillStatusCmd() *cobra.Command {
 repo is the skill in this repository's .claude/skills (null outside a
 repository) and user the one in your own skills folder, each {state,
 installed_version, version, path, reason}. state is "missing",
-"current", "older" (an earlier version this tool wrote: aveline skill
-install brings it up), "newer" (a newer CLI wrote it: upgrade this one)
-or "edited" (not this tool's, or changed since: reason says which).
+"current" (this CLI's text, to the byte), "older" (the text of an
+earlier version this tool released: aveline skill install brings it
+up), "unknown" (it claims a later version: this CLI cannot vouch for
+it) or "edited" (not a text this CLI released: reason says more). user
+is null, with user_problem, when $CLAUDE_CONFIG_DIR is no usable path.
 With --dir PATH: {ok, version, current, dir} for that skills folder
 alone.
 
-current is true when the skill is this version (or newer) in one place
-and older in none. Exits 0 when current, 17 when not (as aveline skills
+current is true when the skill is this CLI's in one place, and older
+or unknown in none. Exits 0 when current, 17 when not (as aveline skills
 status does when a checkout differs), 2. It reads only.
 
 ` + skillOther,
@@ -476,15 +562,17 @@ status does when a checkout differs), 2. It reads only.
 					f := p.find()
 					out["repo"], places = f, append(places, f)
 				}
-				if p, ok := userSkills(); ok {
+				if p, err := userSkills(); err == nil {
 					f := p.find()
 					out["user"], places = f, append(places, f)
+				} else {
+					out["user_problem"] = err.Error()
 				}
 			}
 			have, older := false, false
 			for _, f := range places {
-				have = have || f.State == skillCurrent || f.State == skillNewer
-				older = older || f.State == skillOlder
+				have = have || f.State == skillCurrent
+				older = older || f.State == skillOlder || f.State == skillUnknown
 			}
 			out["current"] = have && !older
 			raw, _ := json.Marshal(out)
@@ -506,8 +594,9 @@ func (a *app) skillPrintCmd() *cobra.Command {
 		Use:   "print",
 		Short: "The using-aveline skill's file, on stdout.",
 		Long: `Prints the SKILL.md exactly as aveline skill install writes it (plain
-text, not JSON): its frontmatter (name, description, version and the
-checksum of the rest) and the guide's text. Exits 0, 2.`,
+text, not JSON): its frontmatter (name, description, and under
+metadata its version and the checksum of the rest) and the guide's
+text. Exits 0, 2.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			fmt.Fprint(a.stdout, skillFile())

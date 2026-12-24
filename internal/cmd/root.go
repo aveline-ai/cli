@@ -46,7 +46,7 @@ START HERE, every session, in this order:
   aveline orientation   the workspace's orientation doc: read it in full
   aveline guide         how to work in a workspace: search first, leave it easier to find
   aveline wait          long-poll for your lines (run it in the background)
-%s
+
 The agent rules are in this CLI's CLAUDE.md (adapted from the instance's
 docs/agents.md, which wins where they differ), and the workspace's own
 ways are in its orientation doc: approval is ONE check by card id
@@ -100,12 +100,22 @@ func (a *app) root() *cobra.Command {
 	root := &cobra.Command{
 		Use:           "aveline",
 		Short:         "The CLI for Aveline v2 agents",
-		Long:          fmt.Sprintf(startHere, skillLine(a.cwd)),
+		Long:          startHere,
 		Version:       a.version,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
 	root.SetVersionTemplate("aveline {{.Version}}\n")
+	// The root help ends with a line about the using-aveline skill when a
+	// person should hear of it. It is looked for only when that help is
+	// printed: no other command reads the skills folders.
+	help := root.HelpFunc()
+	root.SetHelpFunc(func(c *cobra.Command, args []string) {
+		if c == root {
+			c.Long = startHere + skillLine(a.cwd)
+		}
+		help(c, args)
+	})
 	root.PersistentFlags().StringVar(&a.profile, "profile", "", "The profile to use (else $AVELINE_PROFILE, the nearest .aveline, the default).")
 	root.PersistentFlags().StringVar(&a.apiURL, "api-url", "", "The Aveline instance, overriding the profile's (or $AVELINE_API_URL).")
 	root.PersistentFlags().StringVar(&a.work, "workspace", "", "The workspace's slug, overriding the profile's (or $AVELINE_WORKSPACE).")

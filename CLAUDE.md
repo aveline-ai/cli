@@ -206,8 +206,11 @@ next search finds it sooner: read it once a session. In a project where
 Claude Code runs, `aveline skill install` writes that same text as the
 `using-aveline` skill (`.claude/skills/using-aveline/SKILL.md`), which a
 session loads by itself; `aveline skill status` says whether it is there
-and current, and `whoami` says so in `skill` when it is missing or older.
-Never edit that file: its text is the CLI's. When you
+and current. When it is missing, older or not a text this CLI can vouch
+for, `whoami` says so in `skill`: tell the person what `skill.tell`
+says, and **do not run `aveline skill install` unless a person asks**
+(it writes into their repository or their own Claude folder). Never
+edit that file: its text is the CLI's. When you
 search while working a thread, add `--thread T` to `threads --q`, `docs
 --q` and `questions --q`: the thread's people then see a quiet line
 saying what you searched and how many it found (not a message; nobody is
