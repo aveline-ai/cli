@@ -145,9 +145,11 @@ func (a *app) whoamiCmd() *cobra.Command {
 
 and, only when Claude Code has no using-aveline skill of this CLI's
 here (in this repository's .claude/skills or in your own), or has one
-this CLI cannot vouch for, skill: {state, installed_version, version,
-path, reason, install, tell}. It is plain data: tell is a sentence for
-the person, and install the command a person could run. Installing
+this CLI cannot vouch for in either place (a current copy in the other
+or not), skill: {state, installed_version, version, path, where,
+reason, install, tell}. where is "repo" or "user": the place spoken
+of. It is plain data: tell is a sentence for the person, and install
+the command a person could run. Installing
 writes into their repository or their own Claude folder, so do not run
 it unless they ask. Nothing is written, and whoami never fails for it.
 
@@ -186,7 +188,7 @@ func (a *app) printWhoami(raw []byte, source string) error {
 		f := advice.found
 		skill := map[string]any{
 			"state": f.State, "installed_version": f.Installed, "version": f.Version, "path": f.Path,
-			"install": advice.install, "tell": advice.tell,
+			"where": advice.where, "install": advice.install, "tell": advice.tell,
 		}
 		if f.Reason != "" {
 			skill["reason"] = f.Reason

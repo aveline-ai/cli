@@ -307,6 +307,7 @@ func userSkills() (skillPlace, error) {
 // repository or their own Claude folder, which is theirs to decide.
 type skillAdvice struct {
 	found   skillFound
+	where   string // "repo" or "user": the place spoken of
 	install string // the command a person would run
 	tell    string
 }
@@ -325,13 +326,14 @@ func skillWanted(cwd string) (advice skillAdvice, wanted bool) {
 	type at struct {
 		found   skillFound
 		install string
+		where   string
 	}
 	var places []at
 	if p, ok := repoSkills(cwd); ok {
-		places = append(places, at{p.find(), "aveline skill install"})
+		places = append(places, at{p.find(), "aveline skill install", "repo"})
 	}
 	if p, err := userSkills(); err == nil {
-		places = append(places, at{p.find(), "aveline skill install --user"})
+		places = append(places, at{p.find(), "aveline skill install --user", "user"})
 	}
 	if len(places) == 0 {
 		return skillAdvice{}, false
@@ -345,21 +347,44 @@ func skillWanted(cwd string) (advice skillAdvice, wanted bool) {
 		return nil
 	}
 	const ask = " Tell the person; do not run it yourself unless they ask."
+	// A copy this CLI cannot vouch for is spoken for wherever it is, a
+	// current copy in the other place or not. Claude Code's documentation
+	// ("Resolve skills that share a name") says a personal skill wins
+	// over a project skill of the same name: so the user's copy is the
+	// one this person's sessions load, and the project's copy the one
+	// everyone else's do.
+	beside := func(where string) string {
+		switch {
+		case pick(skillCurrent) == nil:
+			return ""
+		case where == "user":
+			return " The project's copy is current, but by Claude Code's documentation a personal skill wins over a project skill of the same name, so this is the one your sessions load."
+		default:
+			return " Your own copy is current and, by Claude Code's documentation, wins over the project's in your sessions; other people's sessions in this project load this one."
+		}
+	}
 	if p := pick(skillUnknown); p != nil {
-		return skillAdvice{p.found, p.install + " --force", fmt.Sprintf(
-			"The using-aveline skill at %s claims version %d, which this CLI (version %d) cannot vouch for: do not rely on its text. A person can upgrade the CLI, or replace the file with `%s --force`.%s",
-			p.found.Path, *p.found.Installed, skillVersion, p.install, ask)}, true
+		return skillAdvice{p.found, p.where, p.install + " --force", fmt.Sprintf(
+			"The using-aveline skill at %s claims version %d, which this CLI (version %d) cannot vouch for: do not rely on its text.%s A person can upgrade the CLI, or replace the file with `%s --force`.%s",
+			p.found.Path, *p.found.Installed, skillVersion, beside(p.where), p.install, ask)}, true
+	}
+	if p := pick(skillEdited); p != nil {
+		if p.found.blocked {
+			// The way there cannot be written, with --force either: the
+			// command that works names the real folder.
+			return skillAdvice{p.found, p.where, "aveline skill install --dir PATH", fmt.Sprintf(
+				"The using-aveline skill cannot be read or written at %s: %s. This CLI cannot vouch for what a session loads from there.%s A person can name the real skills folder with `aveline skill install --dir PATH`.%s",
+				p.found.Path, p.found.Reason, beside(p.where), ask)}, true
+		}
+		return skillAdvice{p.found, p.where, p.install + " --force", fmt.Sprintf(
+			"The using-aveline skill at %s is not the text this CLI wrote (%s): this CLI cannot vouch for it.%s If that is not meant, a person can replace it with `%s --force`.%s",
+			p.found.Path, p.found.Reason, beside(p.where), p.install, ask)}, true
 	}
 	if pick(skillCurrent) != nil {
 		return skillAdvice{}, false
 	}
-	if p := pick(skillEdited); p != nil {
-		return skillAdvice{p.found, p.install + " --force", fmt.Sprintf(
-			"The using-aveline skill at %s is not the text this CLI wrote (%s): this CLI cannot vouch for it. If that is not meant, a person can replace it with `%s --force`.%s",
-			p.found.Path, p.found.Reason, p.install, ask)}, true
-	}
 	if p := pick(skillOlder); p != nil {
-		return skillAdvice{p.found, p.install, fmt.Sprintf(
+		return skillAdvice{p.found, p.where, p.install, fmt.Sprintf(
 			"The using-aveline skill at %s is version %d and this CLI has version %d. A person can bring it up with `%s`.%s",
 			p.found.Path, *p.found.Installed, skillVersion, p.install, ask)}, true
 	}
@@ -368,7 +393,7 @@ func skillWanted(cwd string) (advice skillAdvice, wanted bool) {
 	if p.install != "aveline skill install" {
 		where = "This is not a git repository, and your own Claude folder has"
 	}
-	return skillAdvice{p.found, p.install, fmt.Sprintf(
+	return skillAdvice{p.found, p.where, p.install, fmt.Sprintf(
 		"%s no using-aveline skill for Claude Code. A person can add it with `%s`.%s", where, p.install, ask)}, true
 }
 
@@ -540,8 +565,9 @@ is null, with user_problem, when $CLAUDE_CONFIG_DIR is no usable path.
 With --dir PATH: {ok, version, current, dir} for that skills folder
 alone.
 
-current is true when the skill is this CLI's in one place, and older
-or unknown in none. Exits 0 when current, 17 when not (as aveline skills
+current is true when the skill is this CLI's in one place, and older,
+unknown or edited in none: a copy this CLI cannot vouch for counts
+wherever it is, since a session may load that one. Exits 0 when current, 17 when not (as aveline skills
 status does when a checkout differs), 2. It reads only.
 
 ` + skillOther,
@@ -572,7 +598,7 @@ status does when a checkout differs), 2. It reads only.
 			have, older := false, false
 			for _, f := range places {
 				have = have || f.State == skillCurrent
-				older = older || f.State == skillOlder || f.State == skillUnknown
+				older = older || f.State == skillOlder || f.State == skillUnknown || f.State == skillEdited
 			}
 			out["current"] = have && !older
 			raw, _ := json.Marshal(out)

@@ -119,11 +119,15 @@ is `current` and left alone (`unchanged`); the text of an earlier
 release is `older` and replaced (`upgraded`); any other text is `edited`,
 and one claiming a later version is `unknown` (this CLI cannot vouch for
 it): both are refused unless `--force`, which says what it replaced. A
-symlink on the way is never written through, with `--force` either. When
-no place holds this CLI's text, or one holds a file it cannot vouch for,
-`aveline whoami` says so in a `skill` field (`tell` is a sentence for
-the person, `install` the command they could run) and `aveline --help`
-in a closing line; neither writes anything. No key and no
+symlink on the way is never written through, with `--force` either
+(name the real folder with `--dir`). When no place holds this CLI's
+text, or either place holds a file it cannot vouch for (a current copy
+in the other or not: Claude Code's documentation says a personal skill
+wins over a project skill of the same name, so either may be the one a
+session loads), `aveline skill status` is not current and `aveline
+whoami` says so in a `skill` field (`where` is the place, `tell` a
+sentence for the person, `install` the command they could run), as
+`aveline --help` does in a closing line; neither writes anything. No key and no
 network are needed. (`aveline skills`, plural, is something else: the
 deployer's sync of a project's own skills, below.)
 
