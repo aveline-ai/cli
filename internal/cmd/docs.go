@@ -103,6 +103,9 @@ that is another agent's (one you only read) still answers the search and
 leaves no line: the answer then says recorded: false. Exits 4 for a
 thread that is not there.`
 
+// guideHelp is the one line a search's help says of the guide.
+const guideHelp = "How to search and what to do after: `aveline guide`."
+
 const searchThreadFlag = "The thread this search is for: its people see what was searched (with --q)."
 
 func (a *app) questionsCmd() *cobra.Command {
@@ -116,9 +119,10 @@ question a doc answers ({slug, title}: read it with ` + "`aveline doc get SLUG`"
 kind "thread" is one a thread answers, from the record kept when it was
 archived ({thread_id, ref, title, archived}: read it with ` + "`aveline thread ID`" + `,
 name it in a message by its ref, #ID). parts alternate plain and matched
-words; matched is "all", or "any" when nothing holds every word. An
-instance from before threads answered has no kind: every question is a
-doc's.
+words; matched is "all", or "any" when nothing holds every word: leads,
+not answers. An answer that went badly may say what to try next (hint).
+An instance from before threads answered has no kind: every question is
+a doc's. ` + guideHelp + `
 
 Without --q: every question the docs answer, by doc, fifty docs a page:
 {ok, docs: [{slug, title, questions}], more} (--offset takes more).
@@ -156,7 +160,14 @@ func (a *app) docsCmd() *cobra.Command {
 		Use:   "docs [--q TEXT [--thread T]] [--tag SLUG]... [--before CURSOR] [--view SLUG [--column C] [--offset N]]",
 		Short: "List or search the docs (by text, tags, or a saved view).",
 		Long: `Prints {ok, docs: [{slug, title, summary, tags, version, ...}], next}.
---q searches titles, bodies and questions. --tag (repeat) filters: tags of
+--q searches titles, summaries, bodies and questions, best first, in one
+page: {ok, note, docs, matched}; each doc adds matched_in (question,
+title, summary, body), matched_questions and snippets (a heading and the
+words around the match). matched is "all", or "any" when no doc holds
+every word: leads, not answers. An answer that went badly may say what
+to try next (hint). ` + guideHelp + `
+
+ --tag (repeat) filters: tags of
 one scope (the part before the colon) mean any of them, and everything else
 must all hold, so --tag status:todo --tag status:doing --tag area:api is
 area:api in either status. --view lists through a saved view (its --column,
@@ -361,11 +372,22 @@ on a line and then the body (or section text) as it is. Exits 2, 4.`,
 			return a.post("/docs", body, nil)
 		})
 
-	sub("put SLUG --base N --why WHY --file PATH [--thread T]", "Replace a doc's body (from the version you read).",
-		"Prints {ok, doc}. Exits 2, 4, 5, 19 (it changed since version N: read it again).",
+	sub("put SLUG --base N --why WHY [--file PATH] [--title TITLE] [--summary S] [--thread T]",
+		"Replace a doc's body, its title or its summary (from the version you read).",
+		`Give at least one of --file (the new body), --title and --summary; what
+is not given stays as it is, and an empty value (--title "", --summary
+"") is not given. A new title keeps the doc's slug, so its references
+still hold: change a title nobody would search for.
+
+Prints {ok, doc}; when the title and the summary given are the doc's
+already and there is no --file, nothing is written and it prints {ok,
+unchanged: true, doc}. Exits 2, 4, 5, 19 (it changed since version N:
+read it again).`,
 		func(s *cobra.Command, d *docFlags) {
 			s.Flags().StringVar(&d.base, "base", "", "The version you read.")
 			s.Flags().StringVar(&d.file, "file", "", "The new body.")
+			s.Flags().StringVar(&d.title, "title", "", "A new title (the slug stays).")
+			s.Flags().StringVar(&d.summary, "summary", "", "A new one-line summary.")
 			why(s, d)
 			thread(s, d)
 		},
@@ -374,23 +396,61 @@ on a line and then the body (or section text) as it is. Exits 2, 4.`,
 			if err != nil {
 				return err
 			}
-			if d.why == "" || d.file == "" {
-				return usage("doc put needs --base, --why and --file")
+			if d.why == "" || (d.file == "" && d.title == "" && d.summary == "") {
+				return usage("doc put needs --base, --why and at least one of --file, --title, --summary")
 			}
 			base, err := d.num("--base", d.base)
 			if err != nil {
 				return err
 			}
-			text, err := d.body()
-			if err != nil {
-				return err
+			body := map[string]any{"base": base, "why": d.why}
+			if d.file != "" {
+				text, err := d.body()
+				if err != nil {
+					return err
+				}
+				body["body"] = text
 			}
-			body := map[string]any{"base": base, "why": d.why, "body": text}
+			if d.title != "" {
+				body["title"] = d.title
+			}
+			if d.summary != "" {
+				body["summary"] = d.summary
+			}
 			if err := d.withThread(body); err != nil {
 				return err
 			}
 			if err := a.ready(); err != nil {
 				return err
+			}
+			// A title or a summary the doc already has is no change: it is
+			// not sent, and when nothing else is, nothing is written (no
+			// version that changes nothing).
+			if d.title != "" || d.summary != "" {
+				raw, err := a.getRaw("/docs/"+slug, nil)
+				if err != nil {
+					return err
+				}
+				var read struct {
+					Doc struct {
+						Title   string `json:"title"`
+						Summary string `json:"summary"`
+						Version int64  `json:"version"`
+					} `json:"doc"`
+				}
+				if json.Unmarshal(raw, &read) == nil && read.Doc.Version == base {
+					if d.title == read.Doc.Title {
+						delete(body, "title")
+					}
+					if d.summary == read.Doc.Summary {
+						delete(body, "summary")
+					}
+					if _, ok := body["title"]; !ok {
+						if _, ok := body["summary"]; !ok && d.file == "" {
+							return a.printUnchanged(raw)
+						}
+					}
+				}
 			}
 			return a.post("/docs/"+slug, body, nil)
 		})
