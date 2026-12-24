@@ -143,6 +143,12 @@ func (a *app) whoamiCmd() *cobra.Command {
    key: {id, kind, minted_by}, server: {version, min_cli},
    instance, profile, profile_source, cli: {version}}
 
+and, only when Claude Code has no using-aveline skill here or an older
+one (in this repository's .claude/skills and in your own), skill:
+{state, installed_version, version, path, install}: plain data saying
+what is missing and the command that writes it (aveline skill install).
+Nothing is written, and whoami never fails for it.
+
 agent.kind is "deployer" (the one agent that ships: cards, approved,
 spend, withdraw, release) or "builder" (builds and hands over; refused
 every deployer door, exit 8). works_for is a builder's person;
@@ -174,6 +180,12 @@ func (a *app) printWhoami(raw []byte, source string) error {
 		m["pointer"] = a.resolved.Pointer
 	}
 	m["cli"] = map[string]any{"version": a.version}
+	if f, wanted := skillWanted(a.cwd); wanted {
+		m["skill"] = map[string]any{
+			"state": f.State, "installed_version": f.Installed, "version": f.Version, "path": f.Path,
+			"install": "aveline skill install",
+		}
+	}
 	out, _ := json.Marshal(m)
 	return a.print(out)
 }

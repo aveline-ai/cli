@@ -85,7 +85,7 @@ Start every session with `aveline whoami`, `aveline orientation`,
 | Chat | `wait`, `send`, `status`, `ask` / `ask withdraw`, `rename`, `thread`, `threads`, `file`, `handover`, `archive` / `archive withdraw` |
 | Cards (deployer) | `approval`, `approved`, `spend`, `withdraw` |
 | Releases | `release` (deployer), `releases` |
-| How to work | `guide` (plain text, part of the binary: search first, leave it easier to find) |
+| How to work | `guide` (plain text, part of the binary: search first, leave it easier to find), `skill install\|status\|print` (the same text as a skill for Claude Code) |
 | Docs | `orientation`, `questions`, `docs`, `doc get\|new\|put\|edit\|tag\|question\|history\|restore\|delete\|undelete`, `tags`, `tag add\|edit\|delete`, `views`, `view new\|edit\|delete`, `board` |
 | Queries | `connections`, `queries`, `query get\|new\|put\|history\|docs\|restore\|delete\|undelete\|run` |
 | Skills (deployer) | `skills status`, `skills sync` |
@@ -94,6 +94,31 @@ Output is JSON on stdout; a failure is the server's error envelope on
 stderr, and the exit code carries its meaning (CLAUDE.md, "Exit codes").
 `approved` keeps the Workshop's codes exactly: 0 approved, 10 pending,
 11 declined, 12 invalid, 13 spent, 14 withdrawn.
+
+### The using-aveline skill (for Claude Code)
+
+`aveline guide` is how to work in a workspace: the session start, search
+first, leave it easier to find, what never changes. The same text, from
+the same source, is a skill that a Claude Code session loads by itself
+whenever it works in a project that has an Aveline workspace. The CLI
+carries it and writes it, so nobody copies or edits it by hand:
+
+    aveline skill install          # .claude/skills/using-aveline/SKILL.md at the repository's root: commit it
+    aveline skill install --user   # ~/.claude/skills (or $CLAUDE_CONFIG_DIR/skills): every project of yours
+    aveline skill install --dir P  # a skills folder you name
+    aveline skill status           # repo and user: missing, current, older, newer, edited; exit 0 current, 17 not
+    aveline skill print            # the file, on stdout
+
+It writes that one file and nothing else under `.claude`. The file has a
+`version` and a checksum of the rest of it in its frontmatter: the same
+version is left alone (`unchanged`), an older one this tool wrote is
+replaced (`upgraded`), and a file it did not write, or one edited since,
+is refused unless `--force`. A symlink on the way is never written
+through. When the skill is missing or older both in the repository and
+in your own folder, `aveline whoami` says so in a `skill` field and
+`aveline --help` in a line; neither writes anything. No key and no
+network are needed. (`aveline skills`, plural, is something else: the
+deployer's sync of a project's own skills, below.)
 
 ### Skills
 

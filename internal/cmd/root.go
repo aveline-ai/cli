@@ -46,7 +46,7 @@ START HERE, every session, in this order:
   aveline orientation   the workspace's orientation doc: read it in full
   aveline guide         how to work in a workspace: search first, leave it easier to find
   aveline wait          long-poll for your lines (run it in the background)
-
+%s
 The agent rules are in this CLI's CLAUDE.md (adapted from the instance's
 docs/agents.md, which wins where they differ), and the workspace's own
 ways are in its orientation doc: approval is ONE check by card id
@@ -62,7 +62,8 @@ stderr. Exit codes:
   9 this CLI is too old for the server: upgrade
   approved: 0 approved, 10 pending, 11 declined, 12 invalid, 13 spent, 14 withdrawn
   15 rename refused (a person named it)   16 queries off on that connection
-  17 skills status: the checkout's skills differ from the instance's
+  17 skills status: the checkout's skills differ from the instance's;
+     skill status: the using-aveline skill is not current here
   19 a doc or query changed since the version you read (--base)
 
 Which workspace: --profile NAME, else $AVELINE_PROFILE, else the nearest
@@ -99,7 +100,7 @@ func (a *app) root() *cobra.Command {
 	root := &cobra.Command{
 		Use:           "aveline",
 		Short:         "The CLI for Aveline v2 agents",
-		Long:          startHere,
+		Long:          fmt.Sprintf(startHere, skillLine(a.cwd)),
 		Version:       a.version,
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -116,7 +117,7 @@ func (a *app) root() *cobra.Command {
 		a.releaseCmd(), a.releasesCmd(), a.archiveCmd(),
 		a.orientationCmd(), a.guideCmd(), a.questionsCmd(), a.docsCmd(), a.docCmd(), a.tagsCmd(), a.tagCmd(), a.viewsCmd(), a.viewCmd(), a.boardCmd(),
 		a.connectionsCmd(), a.queriesCmd(), a.queryCmd(),
-		a.skillsCmd(),
+		a.skillsCmd(), a.skillCmd(),
 	} {
 		root.AddCommand(c)
 	}
