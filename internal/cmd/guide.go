@@ -135,7 +135,7 @@ needed:
   the doc that answered, as a question in the asker's own words:
 
 ` + "`" + `` + "`" + `` + "`" + `
-aveline doc question add SLUG --text "How do we deploy?" --why "took three searches"
+aveline doc question add SLUG --text "How do we deploy?" --why "took three searches" --thread 12
 ` + "`" + `` + "`" + `` + "`" + `
 
 - If you missed it and found it later some other way, do the same,

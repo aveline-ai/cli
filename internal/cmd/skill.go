@@ -43,7 +43,7 @@ const skillNote = "This file is the text of `aveline guide`, written by `aveline
 // the version; a released version's sum is never edited.
 var skillSums = map[int]string{
 	1: "bcd97187c8bcad604d732631f4e83438db44ff9da72e72deb839d505dfaf079b",
-	2: "b738525e758227a647cf8c1eb63da988c5e4d7d74c3d811b499bdda521d881d7",
+	2: "bd96ed6e711e7204da008856c226583b237982019867f914423082a486d171bb",
 }
 
 // skillUnsigned is the file without its checksum line. The version and
