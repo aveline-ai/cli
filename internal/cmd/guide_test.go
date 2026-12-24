@@ -65,7 +65,9 @@ func TestGuideByTopic(t *testing.T) {
 func TestGuideSaysTheOrderTheFieldsAndTheLimit(t *testing.T) {
 	home(t, nil)
 	g := run(t, "guide").stdout
-	flat := strings.Join(strings.Fields(g), " ")
+	// The sentences, whatever the layout: one line, and without the
+	// backticks that mark a command or a field inside a sentence.
+	flat := strings.ReplaceAll(strings.Join(strings.Fields(g), " "), "`", "")
 
 	q, d, th := strings.Index(g, `aveline questions --q`), strings.Index(g, `aveline docs --q`), strings.Index(g, `aveline threads --q "..." --all`)
 	assert.Greater(t, q, 0)
@@ -118,7 +120,14 @@ func TestGuideIsGeneralAndPlain(t *testing.T) {
 	home(t, nil)
 	g := run(t, "guide").stdout
 	for _, line := range strings.Split(g, "\n") {
-		assert.LessOrEqual(t, len([]rune(line)), 76, "too wide: %q", line)
+		// A command is one line, however long: a copied command must be
+		// whole. Everything else fits a terminal.
+		if strings.HasPrefix(line, "    aveline ") {
+			assert.LessOrEqual(t, len([]rune(line)), 100, "too wide a command: %q", line)
+		} else {
+			assert.LessOrEqual(t, len([]rune(line)), 76, "too wide: %q", line)
+		}
+		assert.NotContains(t, line, `\`, "no continuation: %q", line)
 		assert.Equal(t, strings.TrimRight(line, " \t"), line, "trailing space: %q", line)
 		assert.NotContains(t, line, "\t")
 	}
