@@ -39,7 +39,9 @@ func TestSkillTextChangesOnlyWithItsVersion(t *testing.T) {
 }
 
 // The guide and the skill are assembled from the same parts: each
-// part's text is in both, word for word, under its title.
+// part's text is in both, word for word, under its title. The skill
+// holds the Markdown; the terminal's guide holds the same text with
+// the marks a terminal would show as noise taken out (plainText).
 func TestSkillAndGuideShareOneSource(t *testing.T) {
 	home(t, nil)
 	guide := run(t, "guide").stdout
@@ -47,23 +49,23 @@ func TestSkillAndGuideShareOneSource(t *testing.T) {
 	require.NotEmpty(t, guideParts)
 	at := 0
 	for _, p := range guideParts {
-		assert.Contains(t, guide, strings.ToUpper(p.title)+"\n\n"+p.body+"\n", p.name)
+		assert.Contains(t, guide, strings.ToUpper(p.title)+"\n\n"+plainText(p.body)+"\n", p.name)
 		section := "\n## " + p.title + "\n\n" + p.body + "\n"
 		i := strings.Index(skill[at:], section)
 		require.GreaterOrEqual(t, i, 0, "the skill lacks %q, or out of order", p.name)
 		at += i + len(section)
 		topic := run(t, "guide", p.name).stdout
-		assert.Equal(t, strings.ToUpper(p.title)+"\n\n"+p.body+"\n", topic)
+		assert.Equal(t, strings.ToUpper(p.title)+"\n\n"+plainText(p.body)+"\n", topic)
 	}
 	assert.Equal(t, len(skill), at, "the skill ends with the last part")
 	// Both open with the same eight lines, then the same intro, before any part.
 	opening := guideShort + "\n\n" + guideIntro + "\n"
-	assert.True(t, strings.HasPrefix(guide, strings.ToUpper(guideTitle)+"\n\n"+opening))
+	assert.True(t, strings.HasPrefix(guide, strings.ToUpper(guideTitle)+"\n\n"+plainText(opening)))
 	assert.Contains(t, skill, "---\n\n# Using Aveline\n\n"+opening)
 	short := strings.Split(guideShort, "\n")[2:]
 	assert.LessOrEqual(t, len(short), 8, "in short is eight lines at most")
 	for i, line := range short {
-		assert.True(t, strings.HasPrefix(line, fmt.Sprintf("  %d. ", i+1)), line)
+		assert.True(t, strings.HasPrefix(line, fmt.Sprintf("%d. ", i+1)), line)
 		assert.LessOrEqual(t, len(line), 76, "a short line: %q", line)
 	}
 	for _, said := range []string{"aveline whoami (this project's workspace?), orientation, wait", "questions, docs, threads --all", "snippets", "--thread T", "add the question", "only when you have verified it", "what nothing answered", "never an approval"} {
@@ -240,6 +242,83 @@ func TestSkillInstallRefusesOutsideARepository(t *testing.T) {
 	assert.Equal(t, []string{skillRel}, files(t, outside))
 }
 
+// Version 1 as its CLI wrote it, byte for byte (testdata): this CLI
+// knows it by its text, reads it as older, and replaces it without --force. With a line changed it is an edited file, and is left alone.
+func TestSkillVersionOneUpgradesToThisVersion(t *testing.T) {
+	v1, err := os.ReadFile(filepath.Join("testdata", "using-aveline-v1.md"))
+	require.NoError(t, err)
+	require.Greater(t, skillVersion, 1)
+	assert.Equal(t, skillSums[1], skillSum(skillSumRe.ReplaceAllString(string(v1), "")), "the file in testdata is version 1's own text")
+	assert.NotEqual(t, skillSums[1], skillSums[skillVersion])
+
+	root, _, _ := scratch(t)
+	path := filepath.Join(root, filepath.FromSlash(skillRel))
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, v1, 0o644))
+
+	st := runIn(t, root, "", "skill", "status")
+	assert.Equal(t, ExitOutOfSync, st.code)
+	repo := one(t, st)["repo"].(map[string]any)
+	assert.Equal(t, "older", repo["state"])
+	assert.Equal(t, float64(1), repo["installed_version"])
+
+	r := runIn(t, root, "", "skill", "install")
+	require.Equal(t, 0, r.code, r.stderr)
+	assert.Equal(t, "upgraded", one(t, r)["action"])
+	assert.Equal(t, float64(1), one(t, r)["installed_version"])
+	got, _ := os.ReadFile(path)
+	assert.Equal(t, skillFile(), string(got))
+	assert.Equal(t, 0, runIn(t, root, "", "skill", "status").code)
+
+	// The same file with one word changed is nobody's release.
+	edited := strings.Replace(string(v1), "Search first", "Search later", 1)
+	require.NotEqual(t, string(v1), edited)
+	require.NoError(t, os.WriteFile(path, []byte(edited), 0o644))
+	r = runIn(t, root, "", "skill", "install")
+	assert.NotEqual(t, 0, r.code)
+	assert.Contains(t, r.stderr, "skill_edited")
+	got, _ = os.ReadFile(path)
+	assert.Equal(t, edited, string(got), "an edited file is left as it is")
+}
+
+// The skill is Markdown that the simplest renderer reads: commands in
+// fenced blocks, one a line; lists of one level, with nothing between
+// their items; no indented code.
+func TestSkillIsPlainMarkdown(t *testing.T) {
+	body := skillFile()
+	body = body[strings.Index(body, "\n# Using Aveline"):]
+	fenced, prev := false, ""
+	for _, line := range strings.Split(body, "\n") {
+		if strings.HasPrefix(line, "```") {
+			fenced = !fenced
+			prev = line
+			continue
+		}
+		assert.NotContains(t, line, "\\", "no continuation: %q", line)
+		assert.NotContains(t, line, "\t")
+		if fenced {
+			assert.True(t, strings.HasPrefix(line, "aveline "), "a fenced line is one whole command: %q", line)
+			prev = line
+			continue
+		}
+		item := regexp.MustCompile(`^(- |\d+\. )`).MatchString(line)
+		switch {
+		case item, line == "":
+		case strings.HasPrefix(line, " "):
+			// Only an item's own next lines are indented, by two or
+			// three: never a nested item, never a code block.
+			assert.Regexp(t, `^ {2,3}[^ \-*+\d]`, line, "an indented line is an item's continuation: %q", line)
+			assert.NotEqual(t, "", prev, "an indented line follows its item: %q", line)
+		default:
+			assert.NotRegexp(t, `^\s*aveline `, line, "a command stands in a fence or in backticks: %q", line)
+		}
+		prev = line
+	}
+	assert.False(t, fenced, "every fence closes")
+	assert.Zero(t, strings.Count(body, "`")%2, "backticks pair")
+	assert.Zero(t, strings.Count(body, "**")%2, "bold marks pair")
+}
+
 func TestSkillInstallUpgradesAnOlderOneAndLeavesAnEditedOne(t *testing.T) {
 	root, _, _ := scratch(t)
 	path := filepath.Join(root, filepath.FromSlash(skillRel))
@@ -322,7 +401,7 @@ func TestSkillThatClaimsALaterVersionIsUnknown(t *testing.T) {
 		repo := one(t, st)["repo"].(map[string]any)
 		assert.Equal(t, "unknown", repo["state"])
 		assert.Equal(t, float64(9), repo["installed_version"])
-		assert.Contains(t, repo["reason"], "claims version 9: this CLI (version 1) cannot vouch for it")
+		assert.Contains(t, repo["reason"], fmt.Sprintf("claims version 9: this CLI (version %d) cannot vouch for it", skillVersion))
 		r := runIn(t, root, "", "skill", "install")
 		assert.Equal(t, ExitRefused, r.code)
 		assert.Contains(t, r.stderr, "skill_unknown")
@@ -537,7 +616,7 @@ func TestWhoamiTellsThePersonAboutTheSkillAndIsQuietWhenCurrent(t *testing.T) {
 	skill = out["skill"].(map[string]any)
 	assert.Equal(t, "unknown", skill["state"])
 	assert.Equal(t, float64(9), skill["installed_version"])
-	assert.Contains(t, skill["tell"], "claims version 9, which this CLI (version 1) cannot vouch for: do not rely on its text")
+	assert.Contains(t, skill["tell"], fmt.Sprintf("claims version 9, which this CLI (version %d) cannot vouch for: do not rely on its text", skillVersion))
 	assert.Contains(t, skill["tell"], ask)
 	require.NoError(t, os.RemoveAll(filepath.Join(userHome, ".claude")))
 

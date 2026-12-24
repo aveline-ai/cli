@@ -27,7 +27,7 @@ import (
 
 const skillName = "using-aveline"
 
-const skillVersion = 1
+const skillVersion = 2
 
 const skillDescription = "Use whenever you work in a project that has a .aveline file (or the person says this project uses Aveline) and you are about to answer a question, ask a person something or start a piece of work, or you have just learned or decided something worth keeping. Covers the session start, searching the workspace's docs and threads first, and leaving what you found easier to find."
 
@@ -43,6 +43,7 @@ const skillNote = "This file is the text of `aveline guide`, written by `aveline
 // the version; a released version's sum is never edited.
 var skillSums = map[int]string{
 	1: "bcd97187c8bcad604d732631f4e83438db44ff9da72e72deb839d505dfaf079b",
+	2: "bd96ed6e711e7204da008856c226583b237982019867f914423082a486d171bb",
 }
 
 // skillUnsigned is the file without its checksum line. The version and
