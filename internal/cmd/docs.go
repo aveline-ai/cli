@@ -375,9 +375,14 @@ on a line and then the body (or section text) as it is. Exits 2, 4.`,
 	sub("put SLUG --base N --why WHY [--file PATH] [--title TITLE] [--summary S] [--thread T]",
 		"Replace a doc's body, its title or its summary (from the version you read).",
 		`Give at least one of --file (the new body), --title and --summary; what
-is not given stays as it is. A new title keeps the doc's slug, so its
-references still hold: change a title nobody would search for.
-Prints {ok, doc}. Exits 2, 4, 5, 19 (it changed since version N: read it again).`,
+is not given stays as it is, and an empty value (--title "", --summary
+"") is not given. A new title keeps the doc's slug, so its references
+still hold: change a title nobody would search for.
+
+Prints {ok, doc}; when the title and the summary given are the doc's
+already and there is no --file, nothing is written and it prints {ok,
+unchanged: true, doc}. Exits 2, 4, 5, 19 (it changed since version N:
+read it again).`,
 		func(s *cobra.Command, d *docFlags) {
 			s.Flags().StringVar(&d.base, "base", "", "The version you read.")
 			s.Flags().StringVar(&d.file, "file", "", "The new body.")
@@ -417,6 +422,35 @@ Prints {ok, doc}. Exits 2, 4, 5, 19 (it changed since version N: read it again).
 			}
 			if err := a.ready(); err != nil {
 				return err
+			}
+			// A title or a summary the doc already has is no change: it is
+			// not sent, and when nothing else is, nothing is written (no
+			// version that changes nothing).
+			if d.title != "" || d.summary != "" {
+				raw, err := a.getRaw("/docs/"+slug, nil)
+				if err != nil {
+					return err
+				}
+				var read struct {
+					Doc struct {
+						Title   string `json:"title"`
+						Summary string `json:"summary"`
+						Version int64  `json:"version"`
+					} `json:"doc"`
+				}
+				if json.Unmarshal(raw, &read) == nil && read.Doc.Version == base {
+					if d.title == read.Doc.Title {
+						delete(body, "title")
+					}
+					if d.summary == read.Doc.Summary {
+						delete(body, "summary")
+					}
+					if _, ok := body["title"]; !ok {
+						if _, ok := body["summary"]; !ok && d.file == "" {
+							return a.printUnchanged(raw)
+						}
+					}
+				}
 			}
 			return a.post("/docs/"+slug, body, nil)
 		})
