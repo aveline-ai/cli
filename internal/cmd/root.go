@@ -44,6 +44,7 @@ workspace of one Aveline instance.
 START HERE, every session, in this order:
   aveline whoami        which instance, workspace and agent this is (deployer or builder)
   aveline orientation   the workspace's orientation doc: read it in full
+  aveline guide         how to work in a workspace: search first, leave it easier to find
   aveline wait          long-poll for your lines (run it in the background)
 
 The agent rules are in this CLI's CLAUDE.md and in the workspace's
@@ -111,7 +112,7 @@ func (a *app) root() *cobra.Command {
 		a.waitCmd(), a.sendCmd(), a.statusCmd(), a.askCmd(), a.renameCmd(), a.threadCmd(), a.threadsCmd(), a.fileCmd(),
 		a.approvalCmd(), a.approvedCmd(), a.spendCmd(), a.withdrawCmd(), a.handoverCmd(),
 		a.releaseCmd(), a.releasesCmd(), a.archiveCmd(),
-		a.orientationCmd(), a.questionsCmd(), a.docsCmd(), a.docCmd(), a.tagsCmd(), a.tagCmd(), a.viewsCmd(), a.viewCmd(), a.boardCmd(),
+		a.orientationCmd(), a.guideCmd(), a.questionsCmd(), a.docsCmd(), a.docCmd(), a.tagsCmd(), a.tagCmd(), a.viewsCmd(), a.viewCmd(), a.boardCmd(),
 		a.connectionsCmd(), a.queriesCmd(), a.queryCmd(),
 		a.skillsCmd(),
 	} {

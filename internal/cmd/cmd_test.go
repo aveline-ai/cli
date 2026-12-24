@@ -179,7 +179,8 @@ func TestHelpStartsHere(t *testing.T) {
 	assert.Equal(t, 0, r.code)
 	assert.Contains(t, r.stdout, "START HERE")
 	assert.Less(t, strings.Index(r.stdout, "aveline whoami"), strings.Index(r.stdout, "aveline orientation"))
-	assert.Less(t, strings.Index(r.stdout, "aveline orientation"), strings.Index(r.stdout, "aveline wait"))
+	assert.Less(t, strings.Index(r.stdout, "aveline orientation"), strings.Index(r.stdout, "aveline guide "))
+	assert.Less(t, strings.Index(r.stdout, "aveline guide "), strings.Index(r.stdout, "aveline wait"))
 	for _, code := range []string{"10 pending", "11 declined", "12 invalid", "13 spent", "14 withdrawn", "15 rename", "16 queries", "17 skills status", "19 a doc"} {
 		assert.Contains(t, r.stdout, code)
 	}
@@ -1017,7 +1018,8 @@ func TestQuestionsAnswerFromThreadsToo(t *testing.T) {
 	assert.Contains(t, help, `kind "thread" is one a thread answers`)
 	assert.Contains(t, help, "name it in a message by its ref, #ID")
 	threads := strings.Join(strings.Fields(run(t, "threads", "--help").stdout), " ")
-	assert.Contains(t, threads, "never a message's words")
+	assert.Contains(t, threads, "and the words of its messages (those an agent reads: never an aside)")
+	assert.Contains(t, threads, "found_messages, its best two")
 	assert.Contains(t, threads, "a finished thread is found with --all or --archived")
 }
 

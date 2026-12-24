@@ -75,8 +75,8 @@ own folder with `$AVELINE_CONFIG_DIR` (it holds the config and the
 
 ## Commands
 
-Start every session with `aveline whoami`, `aveline orientation`, then
-`aveline wait` in the background. `aveline --help` lists everything;
+Start every session with `aveline whoami`, `aveline orientation`,
+`aveline guide`, then `aveline wait` in the background. `aveline --help` lists everything;
 `aveline <command> --help` says what each prints and its exit codes.
 
 | | |
@@ -85,6 +85,7 @@ Start every session with `aveline whoami`, `aveline orientation`, then
 | Chat | `wait`, `send`, `status`, `ask` / `ask withdraw`, `rename`, `thread`, `threads`, `file`, `handover`, `archive` / `archive withdraw` |
 | Cards (deployer) | `approval`, `approved`, `spend`, `withdraw` |
 | Releases | `release` (deployer), `releases` |
+| How to work | `guide` (plain text, part of the binary: search first, leave it easier to find) |
 | Docs | `orientation`, `questions`, `docs`, `doc get\|new\|put\|edit\|tag\|question\|history\|restore\|delete\|undelete`, `tags`, `tag add\|edit\|delete`, `views`, `view new\|edit\|delete`, `board` |
 | Queries | `connections`, `queries`, `query get\|new\|put\|history\|docs\|restore\|delete\|undelete\|run` |
 | Skills (deployer) | `skills status`, `skills sync` |
