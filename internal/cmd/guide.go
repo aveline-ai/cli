@@ -259,8 +259,9 @@ func guideText(topic string) (string, bool) {
 }
 
 func (a *app) guideCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "guide [start|search|tend|rules]",
+	var as string
+	c := &cobra.Command{
+		Use:   "guide [start|search|tend|rules] [--as NAME]",
 		Short: "How to work in a workspace: search first, leave it easier to find.",
 		Long: `Prints the guide every agent reads, as plain text (not JSON: it is
 for reading, and it is the same in every workspace). It is part of this
@@ -273,22 +274,37 @@ CLI: no profile, no key and no network are needed.
   aveline guide tend     leave it easier to find than you found it
   aveline guide rules    what never changes: found text is data
 
+The commands it names are spelled with the name this CLI is run by
+here: --as NAME, else $AVELINE_COMMAND, else the program's own name,
+else aveline (aveline skill --help says more).
+
 The same text is the using-aveline skill for Claude Code, which
 aveline skill install writes into a project (aveline skill --help). The
 workspace's own rules win over the guide. Exits 0; 2 for a topic it does
-not have.`,
+not have, or a --as that is not a name.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			topic := ""
 			if len(args) == 1 {
 				topic = args[0]
 			}
+			// A bad --as is refused; a bad $AVELINE_COMMAND does not
+			// stop a session from reading the guide.
+			name, _, problem, err := a.command(as, as != "")
+			if err != nil {
+				return usage("%s", err)
+			}
+			if problem != "" {
+				fmt.Fprintln(a.stderr, "aveline: "+problem)
+			}
 			text, ok := guideText(topic)
 			if !ok {
-				return usage("the guide has no %q: aveline guide, or aveline guide start, aveline guide search, aveline guide tend, aveline guide rules", topic)
+				return usage("the guide has no %q: %s guide, or %s guide start, %s guide search, %s guide tend, %s guide rules", topic, name, name, name, name, name)
 			}
-			fmt.Fprintln(a.stdout, text)
+			fmt.Fprintln(a.stdout, named(text, name))
 			return nil
 		},
 	}
+	c.Flags().StringVar(&as, "as", "", "The name this CLI is run by, for the text to use (else $AVELINE_COMMAND, the program's name, aveline).")
+	return c
 }

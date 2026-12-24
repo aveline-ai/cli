@@ -102,7 +102,7 @@ func TestSkillFileIsASkill(t *testing.T) {
 			assert.Contains(t, []string{"name", "description", "metadata"}, strings.SplitN(line, ":", 2)[0])
 		}
 	}
-	state, installed, _ := readSkill(text)
+	state, installed, _, _ := readSkill(text)
 	assert.Equal(t, skillCurrent, state)
 	assert.Equal(t, skillVersion, *installed)
 

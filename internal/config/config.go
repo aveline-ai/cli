@@ -241,19 +241,11 @@ func FindPointer(dir string) (*Pointer, error) {
 			if err != nil {
 				return nil, fmt.Errorf("reading %s: %w", p, err)
 			}
-			var ptr Pointer
-			if err := toml.Unmarshal(data, &ptr); err != nil {
-				return nil, fmt.Errorf("parsing %s: %w", p, err)
+			ptr, err := parsePointer(p, data)
+			if err != nil {
+				return nil, err
 			}
-			var raw map[string]any
-			_ = toml.Unmarshal(data, &raw)
-			for k, v := range raw {
-				if s, ok := v.(string); k == "token" || (ok && strings.HasPrefix(s, "wsa_")) {
-					return nil, fmt.Errorf("%s holds a key: a .aveline file names a profile or an instance and workspace, never a key; remove it", p)
-				}
-			}
-			ptr.Path = p
-			return &ptr, nil
+			return ptr, nil
 		}
 		parent := filepath.Dir(d)
 		if parent == d {
@@ -261,6 +253,53 @@ func FindPointer(dir string) (*Pointer, error) {
 		}
 		d = parent
 	}
+}
+
+// keyMark is how an agent key starts, and keyShape what one looks like
+// in any text: the mark, not inside a longer name, then sixteen or
+// more of a key's characters. A profile named aws_wsa_x, or a comment
+// that says wsa_, is not a key. A .aveline that holds a key's shape
+// anywhere is refused, and nothing of the file's text is repeated.
+const keyMark = "wsa_"
+
+var keyShape = regexp.MustCompile(`(^|[^A-Za-z0-9_-])wsa_[A-Za-z0-9_-]{16,}`)
+
+// parsePointer reads a .aveline file's text. Its errors never repeat
+// the file's text: a file that is not TOML is named with the line the
+// reader stopped at only (the text there may be a key), and one that
+// holds a key, or a name and password in its address, is refused
+// without saying what they are.
+func parsePointer(p string, data []byte) (*Pointer, error) {
+	holdsKey := fmt.Errorf("%s holds a key: a .aveline file names a profile or an instance and workspace, never a key; remove it", p)
+	var ptr Pointer
+	if err := toml.Unmarshal(data, &ptr); err != nil {
+		if keyShape.Match(data) {
+			return nil, holdsKey
+		}
+		var pe toml.ParseError
+		if errors.As(err, &pe) && pe.Position.Line > 0 {
+			return nil, fmt.Errorf("%s is not a .aveline file this CLI can read (line %d): it holds one line, profile = \"NAME\", or api_url and workspace", p, pe.Position.Line)
+		}
+		return nil, fmt.Errorf("%s is not a .aveline file this CLI can read: it holds one line, profile = \"NAME\", or api_url and workspace", p)
+	}
+	var raw map[string]any
+	_ = toml.Unmarshal(data, &raw)
+	if _, ok := raw["token"]; ok || keyShape.Match(data) {
+		return nil, holdsKey
+	}
+	// A value that starts as a key does is one, however short.
+	for _, v := range raw {
+		if s, ok := v.(string); ok && strings.HasPrefix(s, keyMark) {
+			return nil, holdsKey
+		}
+	}
+	if ptr.APIURL != "" {
+		if u, err := url.Parse(strings.TrimSpace(ptr.APIURL)); err != nil || u.User != nil || strings.Contains(ptr.APIURL, "@") {
+			return nil, fmt.Errorf("%s has an api_url that is not a plain address (a name or a password in it, or not an address at all): a .aveline file never holds a credential; remove it", p)
+		}
+	}
+	ptr.Path = p
+	return &ptr, nil
 }
 
 // Source says where the profile came from.

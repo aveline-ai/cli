@@ -244,7 +244,7 @@ builder), 9.
 				}
 				if e != nil {
 					if sent > 0 {
-						fmt.Fprintf(a.stderr, "aveline: %d request(s) of this sync had landed before this one failed: the instance holds part of the checkout's skills. Run aveline skills sync again.\n", sent)
+						fmt.Fprintf(a.stderr, "aveline: %d request(s) of this sync had landed before this one failed: the instance holds part of the checkout's skills. Run %s skills sync again.\n", sent, a.name)
 					}
 					return skillsRefused(e)
 				}

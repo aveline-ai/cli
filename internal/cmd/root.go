@@ -26,11 +26,13 @@ import (
 // app is one run's state: its streams, its flags, and the profile it
 // resolved.
 type app struct {
-	version  string
-	stdout   io.Writer
-	stderr   io.Writer
-	stdin    io.Reader
-	cwd      string
+	version string
+	stdout  io.Writer
+	stderr  io.Writer
+	stdin   io.Reader
+	cwd     string
+	// name is the command's name this run speaks with (command.go).
+	name     string
 	profile  string
 	apiURL   string
 	work     string
@@ -76,6 +78,7 @@ $AVELINE_TOKEN override a profile's fields.`
 func Run(version string, args []string, stdout, stderr io.Writer, stdin io.Reader) int {
 	cwd, _ := os.Getwd()
 	a := &app{version: version, stdout: stdout, stderr: stderr, stdin: stdin, cwd: cwd}
+	a.name, _, _, _ = a.command("", false)
 	root := a.root()
 	root.SetArgs(args)
 	root.SetOut(stdout)
@@ -86,6 +89,11 @@ func Run(version string, args []string, stdout, stderr io.Writer, stdin io.Reade
 	}
 	var f *failure
 	if errors.As(err, &f) {
+		// What this CLI says itself names the command as it is run; a
+		// server's own envelope is passed on as it came.
+		if len(f.raw) == 0 || f.code == ExitNotFound {
+			f.message = spoken(f.message, a.name)
+		}
 		if !f.silent {
 			writeFailure(stderr, f)
 		}
@@ -98,7 +106,7 @@ func Run(version string, args []string, stdout, stderr io.Writer, stdin io.Reade
 
 func (a *app) root() *cobra.Command {
 	root := &cobra.Command{
-		Use:           "aveline",
+		Use:           a.name,
 		Short:         "The CLI for Aveline v2 agents",
 		Long:          startHere,
 		Version:       a.version,
@@ -112,7 +120,7 @@ func (a *app) root() *cobra.Command {
 	help := root.HelpFunc()
 	root.SetHelpFunc(func(c *cobra.Command, args []string) {
 		if c == root {
-			c.Long = startHere + skillLine(a.cwd)
+			c.Long = spoken(startHere, a.name) + skillLine(a.cwd, a.name)
 		}
 		help(c, args)
 	})
@@ -131,6 +139,7 @@ func (a *app) root() *cobra.Command {
 	} {
 		root.AddCommand(c)
 	}
+	nameHelp(root, a.name)
 	return root
 }
 
