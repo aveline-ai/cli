@@ -143,6 +143,14 @@ func (a *app) whoamiCmd() *cobra.Command {
    key: {id, kind, minted_by}, server: {version, min_cli},
    instance, profile, profile_source, cli: {version}}
 
+and, only when Claude Code has no using-aveline skill of this CLI's
+here (in this repository's .claude/skills or in your own), or has one
+this CLI cannot vouch for, skill: {state, installed_version, version,
+path, reason, install, tell}. It is plain data: tell is a sentence for
+the person, and install the command a person could run. Installing
+writes into their repository or their own Claude folder, so do not run
+it unless they ask. Nothing is written, and whoami never fails for it.
+
 agent.kind is "deployer" (the one agent that ships: cards, approved,
 spend, withdraw, release) or "builder" (builds and hands over; refused
 every deployer door, exit 8). works_for is a builder's person;
@@ -174,6 +182,17 @@ func (a *app) printWhoami(raw []byte, source string) error {
 		m["pointer"] = a.resolved.Pointer
 	}
 	m["cli"] = map[string]any{"version": a.version}
+	if advice, wanted := skillWanted(a.cwd); wanted {
+		f := advice.found
+		skill := map[string]any{
+			"state": f.State, "installed_version": f.Installed, "version": f.Version, "path": f.Path,
+			"install": advice.install, "tell": advice.tell,
+		}
+		if f.Reason != "" {
+			skill["reason"] = f.Reason
+		}
+		m["skill"] = skill
+	}
 	out, _ := json.Marshal(m)
 	return a.print(out)
 }

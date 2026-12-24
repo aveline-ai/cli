@@ -62,7 +62,8 @@ stderr. Exit codes:
   9 this CLI is too old for the server: upgrade
   approved: 0 approved, 10 pending, 11 declined, 12 invalid, 13 spent, 14 withdrawn
   15 rename refused (a person named it)   16 queries off on that connection
-  17 skills status: the checkout's skills differ from the instance's
+  17 skills status: the checkout's skills differ from the instance's;
+     skill status: the using-aveline skill is not current here
   19 a doc or query changed since the version you read (--base)
 
 Which workspace: --profile NAME, else $AVELINE_PROFILE, else the nearest
@@ -105,6 +106,16 @@ func (a *app) root() *cobra.Command {
 		SilenceErrors: true,
 	}
 	root.SetVersionTemplate("aveline {{.Version}}\n")
+	// The root help ends with a line about the using-aveline skill when a
+	// person should hear of it. It is looked for only when that help is
+	// printed: no other command reads the skills folders.
+	help := root.HelpFunc()
+	root.SetHelpFunc(func(c *cobra.Command, args []string) {
+		if c == root {
+			c.Long = startHere + skillLine(a.cwd)
+		}
+		help(c, args)
+	})
 	root.PersistentFlags().StringVar(&a.profile, "profile", "", "The profile to use (else $AVELINE_PROFILE, the nearest .aveline, the default).")
 	root.PersistentFlags().StringVar(&a.apiURL, "api-url", "", "The Aveline instance, overriding the profile's (or $AVELINE_API_URL).")
 	root.PersistentFlags().StringVar(&a.work, "workspace", "", "The workspace's slug, overriding the profile's (or $AVELINE_WORKSPACE).")
@@ -116,7 +127,7 @@ func (a *app) root() *cobra.Command {
 		a.releaseCmd(), a.releasesCmd(), a.archiveCmd(),
 		a.orientationCmd(), a.guideCmd(), a.questionsCmd(), a.docsCmd(), a.docCmd(), a.tagsCmd(), a.tagCmd(), a.viewsCmd(), a.viewCmd(), a.boardCmd(),
 		a.connectionsCmd(), a.queriesCmd(), a.queryCmd(),
-		a.skillsCmd(),
+		a.skillsCmd(), a.skillCmd(),
 	} {
 		root.AddCommand(c)
 	}

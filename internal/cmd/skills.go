@@ -46,9 +46,15 @@ Each verb prints JSON: aveline skills status --help and aveline skills
 sync --help say what, and their exit codes (status: 17 when the checkout
 and the instance differ).
 
+Not ` + "`aveline skill`" + ` (singular), which writes the using-aveline skill for
+Claude Code into a project: aveline skill --help.
+
 ` + skillsRule,
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) > 0 && (args[0] == "install" || args[0] == "print") {
+				return usage("aveline skills (plural) is the deployer's status and sync; you want aveline skill %s (singular)", args[0])
+			}
 			return usage("skills needs a verb: aveline skills status, or aveline skills sync")
 		},
 	}
