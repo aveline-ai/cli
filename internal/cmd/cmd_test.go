@@ -924,6 +924,7 @@ func TestThreadsListsAndSearches(t *testing.T) {
 		{[]string{"threads", "--q", "how do I pin"}, "q=how+do+I+pin", found},
 		{[]string{"threads", "--q", "  pin  ", "--all"}, "archived=all&q=pin", found},
 		{[]string{"threads", "--q", "pin", "--archived"}, "archived=1&q=pin", found},
+		{[]string{"threads", "--q", "pin", "--all", "--thread", "12"}, "archived=all&q=pin&thread_id=12", found},
 	} {
 		f := newFake(t).on("GET /threads", 200, c.body)
 		home(t, f)
@@ -942,6 +943,11 @@ func TestThreadsFlagsThatMakeNoSense(t *testing.T) {
 		{"threads", "--q", ""},
 		{"threads", "--q", "   "},
 		{"threads", "--q", "pin", "--before", "5_7"},
+		{"threads", "--thread", "12"},
+		{"threads", "--all", "--thread", "12"},
+		{"threads", "--q", "pin", "--thread", "twelve"},
+		{"threads", "--q", "pin", "--thread", "0"},
+		{"threads", "--q", "pin", "--thread", "-3"},
 		{"threads", "--before", "seven"},
 		{"threads", "pin"},
 	} {
@@ -1245,4 +1251,72 @@ func TestOutputIsCleanedForATerminal(t *testing.T) {
 	home(t, f)
 	r := run(t, "threads")
 	assert.Equal(t, "{\"ok\":true,\"t\":\"abc\"}\n", r.stdout)
+}
+
+// A search for a thread says which (--thread T, as thread_id): the three
+// search verbs alike. It is a search's flag only, and a thread's id.
+func TestSearchForAThread(t *testing.T) {
+	for _, c := range []struct {
+		args  []string
+		door  string
+		query string
+	}{
+		{[]string{"docs", "--q", "crop", "--thread", "12"}, "GET /docs", "q=crop&thread_id=12"},
+		{[]string{"docs", "--q", "crop", "--tag", "area:api", "--thread", "12"}, "GET /docs", "q=crop&tag=area%3Aapi&thread_id=12"},
+		{[]string{"questions", "--q", "how do I crop", "--thread", "12"}, "GET /doc-questions", "q=how+do+I+crop&thread_id=12"},
+		{[]string{"threads", "--q", "crop", "--thread", "12"}, "GET /threads", "q=crop&thread_id=12"},
+		// Without it, nothing of it is sent.
+		{[]string{"docs", "--q", "crop"}, "GET /docs", "q=crop"},
+		{[]string{"questions", "--q", "crop"}, "GET /doc-questions", "q=crop"},
+	} {
+		body := `{"ok":true,"docs":[],"questions":[],"threads":[],"more":null,"matched":"all","count":0,"in":"open"}`
+		f := newFake(t).on(c.door, 200, body)
+		home(t, f)
+		r := run(t, c.args...)
+		assert.Equal(t, 0, r.code, "%v: %s", c.args, r.stderr)
+		assert.Equal(t, c.query, f.last().Query, "%v", c.args)
+		assert.Equal(t, body+"\n", r.stdout, "the answer is the search's own")
+	}
+
+	f := newFake(t).on("GET /docs", 200, `{"ok":true}`).on("GET /doc-questions", 200, `{"ok":true}`)
+	home(t, f)
+	for _, args := range [][]string{
+		{"docs", "--thread", "12"},
+		{"docs", "--q", "  ", "--thread", "12"},
+		{"docs", "--q", "crop", "--thread", "abc"},
+		{"docs", "--q", "crop", "--thread", "0"},
+		{"docs", "--q", "crop", "--view", "work", "--thread", "12"},
+		{"questions", "--thread", "12"},
+		{"questions", "--q", "crop", "--thread", "1.5"},
+	} {
+		r := run(t, args...)
+		assert.Equal(t, ExitUsage, r.code, "%v", args)
+		assert.Empty(t, r.stdout, "%v", args)
+	}
+	assert.Equal(t, 0, f.count(), "none of them reached the server")
+
+	for _, verb := range []string{"docs", "questions", "threads"} {
+		help := strings.Join(strings.Fields(run(t, verb, "--help").stdout), " ")
+		assert.Contains(t, help, "--thread T (with --q): the thread this search is for", verb)
+		assert.Contains(t, help, "It is not a message", verb)
+	}
+}
+
+// A thread the agent only reads: the search answers and says no line
+// was left (printed as it came). A thread that is not there is refused.
+func TestSearchForAThreadNotRecordedOrRefused(t *testing.T) {
+	body := `{"ok":true,"docs":[],"more":null,"answers":[],"matched":"all","recorded":false}`
+	f := newFake(t).on("GET /docs", 200, body)
+	home(t, f)
+	r := run(t, "docs", "--q", "crop", "--thread", "12")
+	assert.Equal(t, 0, r.code, r.stderr)
+	assert.Equal(t, body+"\n", r.stdout)
+	help := strings.Join(strings.Fields(run(t, "docs", "--help").stdout), " ")
+	assert.Contains(t, help, "the answer then says recorded: false")
+
+	f = newFake(t).on("GET /threads", 404, `{"ok":false,"error":{"code":"not_found","message":"Nothing is here."}}`)
+	home(t, f)
+	r = run(t, "threads", "--q", "crop", "--thread", "999")
+	assert.Equal(t, ExitNotFound, r.code)
+	assert.Empty(t, r.stdout)
 }
