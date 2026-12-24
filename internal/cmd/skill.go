@@ -39,7 +39,7 @@ const skillNote = "This file is the text of `aveline guide`, written by `aveline
 func skillUnsigned() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "---\nname: %s\ndescription: %s\nversion: %d\n---\n\n", skillName, skillDescription, skillVersion)
-	b.WriteString("# Using Aveline\n\n" + guideIntro + "\n\n" + skillNote + "\n")
+	b.WriteString("# Using Aveline\n\n" + guideShort + "\n\n" + guideIntro + "\n\n" + skillNote + "\n")
 	for _, p := range guideParts {
 		b.WriteString("\n## " + p.title + "\n\n" + p.body + "\n")
 	}
