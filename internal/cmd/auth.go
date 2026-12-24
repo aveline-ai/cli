@@ -146,9 +146,12 @@ func (a *app) whoamiCmd() *cobra.Command {
 and, only when Claude Code has no using-aveline skill of this CLI's
 here (in this repository's .claude/skills or in your own), or has one
 this CLI cannot vouch for in either place (a current copy in the other
-or not), skill: {state, installed_version, version, path, where,
-reason, install, tell}. where is "repo" or "user": the place spoken
-of. It is plain data: tell is a sentence for the person, and install
+or not), or the copy your sessions load calls the command by another
+name than the one this CLI is run by here, skill: {state,
+installed_version, version, path, where, reason, command,
+command_in_use, install, tell}. where is "repo" or "user": the place
+spoken of; command is the name that copy uses for this CLI and
+command_in_use the one it is run by (aveline skill --help). It is plain data: tell is a sentence for the person, and install
 the command a person could run. Installing
 writes into their repository or their own Claude folder, so do not run
 it unless they ask. Nothing is written, and whoami never fails for it.
@@ -184,7 +187,8 @@ func (a *app) printWhoami(raw []byte, source string) error {
 		m["pointer"] = a.resolved.Pointer
 	}
 	m["cli"] = map[string]any{"version": a.version}
-	if advice, wanted := skillWanted(a.cwd); wanted {
+	name, _, _ := a.command("", false)
+	if advice, wanted := skillWanted(a.cwd, name); wanted {
 		f := advice.found
 		skill := map[string]any{
 			"state": f.State, "installed_version": f.Installed, "version": f.Version, "path": f.Path,
@@ -192,6 +196,9 @@ func (a *app) printWhoami(raw []byte, source string) error {
 		}
 		if f.Reason != "" {
 			skill["reason"] = f.Reason
+		}
+		if f.Command != "" {
+			skill["command"], skill["command_in_use"] = f.Command, name
 		}
 		m["skill"] = skill
 	}

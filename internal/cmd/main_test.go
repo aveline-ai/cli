@@ -14,6 +14,7 @@ func TestMain(m *testing.M) {
 	}
 	os.Setenv("HOME", home)
 	os.Unsetenv("CLAUDE_CONFIG_DIR")
+	os.Unsetenv("AVELINE_COMMAND")
 	code := m.Run()
 	os.RemoveAll(home)
 	os.Exit(code)

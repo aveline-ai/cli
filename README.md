@@ -131,6 +131,45 @@ sentence for the person, `install` the command they could run), as
 network are needed. (`aveline skills`, plural, is something else: the
 deployer's sync of a project's own skills, below.)
 
+**When the CLI is run by another name.** The skill and `aveline guide`
+tell their reader which command to run. Where this CLI is installed as,
+say, `aveline2` (a wrapper script, a renamed binary, beside another tool
+already called `aveline`), they are rendered for that name, so a session
+that follows them runs the right program:
+
+    aveline2 skill install               # the text says `aveline2 whoami`, `aveline2 docs --q ...`
+    aveline skill install --as aveline2  # the same, named explicitly
+    aveline2 guide                       # the guide, with the same name
+
+The name is `--as NAME`, else `$AVELINE_COMMAND`, else the program's own
+name when that is a name (its folder, a `.exe` and a trailing `-bin`
+removed: a wrapper named `aveline2` that starts `aveline2-bin` is
+`aveline2`), else `aveline`. A wrapper whose binary has some other name
+should `export AVELINE_COMMAND=<the name people type>`. A name is
+lower-case letters, digits and hyphens, 31 characters at most; anything
+else is refused, so a name can never carry text into the file. A file
+for `aveline` is exactly as before; a file for another name states it
+(`metadata.command`), and the CLI vouches for it the same way: it must
+be, to the byte, this CLI's text rendered for the name it declares. Such
+a copy is `current` whatever its name. When the copy your sessions load
+(your own; else the project's) uses another name than the one you run,
+`skill status` says so (`command`, `command_in_use`, `command_differs`,
+`tell`) and so does `whoami`; `skill install` rewrites it as an upgrade,
+no `--force`. A project's copy is everyone's: if only you run the CLI by
+another name, install your own with `--user` (it wins in your sessions)
+and leave the project's as it is.
+
+**The `.aveline` file.** The skill loads by itself in a project that
+has a `.aveline` file. `aveline skill install --profile NAME` (a saved
+profile, named on the command line: never `$AVELINE_PROFILE`, never the
+default) also writes one at the repository's root when none is there,
+holding only `profile = "NAME"`: never a key, never an address. One that
+is there is never changed, whatever it names; the answer says what it
+names. The answer's `pointer` is `written`, `kept` or `none`, and with
+`none` its `tell` says that the skill will load only when the person
+says the project uses Aveline, and how to add the file. `skill status`
+reports the `.aveline` a run here would use (`pointer`).
+
 ### Skills
 
 The workspace's Skills page shows the `SKILL.md` of every skill the
