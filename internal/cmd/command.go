@@ -73,6 +73,16 @@ func unusable(name string) string {
 // one of . / $ _ - (the .aveline file, a path, using-aveline).
 var anyUse = regexp.MustCompile(`(?m)(^|[^A-Za-z0-9_./$-])` + defaultCommand + ` `)
 
+// brokenUse is the same where a help's line ends between the command
+// and its verb ("answer it with aveline\narchive"). There the next
+// word decides: it is the command only before one of its own verbs
+// (commandWords) or a flag.
+var brokenUse = regexp.MustCompile(`(^|[^A-Za-z0-9_./$-])` + defaultCommand + `(\n[ \t]*)(--|[a-z][a-z-]*)`)
+
+// commandWords are the words that may follow the command's name: every
+// command and verb of this CLI. Filled when the commands are made.
+var commandWords = map[string]bool{}
+
 // spoken is one of this CLI's own sentences with the command called
 // `name`: so that, run by another name, it never sends its reader to a
 // program called aveline.
@@ -80,7 +90,14 @@ func spoken(text, name string) string {
 	if name == defaultCommand || name == "" {
 		return text
 	}
-	return anyUse.ReplaceAllString(text, "${1}"+name+" ")
+	text = anyUse.ReplaceAllString(text, "${1}"+name+" ")
+	return brokenUse.ReplaceAllStringFunc(text, func(m string) string {
+		parts := brokenUse.FindStringSubmatch(m)
+		if parts[3] != "--" && !commandWords[parts[3]] {
+			return m
+		}
+		return parts[1] + name + parts[2] + parts[3]
+	})
 }
 
 // commandUse is `aveline ` where the text names the command: at the
@@ -198,6 +215,16 @@ func (a *app) command(flag string, strict bool) (name, source, problem string, e
 // name in use. (No flag's own line names a command: a test walks every
 // command's help under another name and would say so.)
 func nameHelp(c *cobra.Command, name string) {
+	if !c.HasParent() {
+		var words func(c *cobra.Command)
+		words = func(c *cobra.Command) {
+			for _, sub := range c.Commands() {
+				commandWords[sub.Name()] = true
+				words(sub)
+			}
+		}
+		words(c)
+	}
 	c.Short, c.Long, c.Example = spoken(c.Short, name), spoken(c.Long, name), spoken(c.Example, name)
 	c.Deprecated = spoken(c.Deprecated, name)
 	for _, sub := range c.Commands() {

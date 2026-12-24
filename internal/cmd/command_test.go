@@ -190,7 +190,8 @@ func TestNoHelpOrErrorNamesAvelineUnderAnotherName(t *testing.T) {
 	walk(root, nil)
 	require.Greater(t, len(paths), 40)
 	require.True(t, words["whoami"] && words["skill"] && words["install"] && words["login"])
-	use := regexp.MustCompile(`(^|[^A-Za-z0-9_./$-])aveline (--?[a-z]|[a-z][a-z-]*)`)
+	// The command and its verb may stand on two lines of a wrapped help.
+	use := regexp.MustCompile(`(^|[^A-Za-z0-9_./$-])aveline\s+(--?[a-z]|[a-z][a-z-]*)`)
 	check := func(what, text string) {
 		for _, m := range use.FindAllStringSubmatch(text, -1) {
 			if strings.HasPrefix(m[2], "-") || words[m[2]] {
@@ -207,6 +208,16 @@ func TestNoHelpOrErrorNamesAvelineUnderAnotherName(t *testing.T) {
 		// A usage error of each command.
 		r = runIn(t, sub, "", append(append([]string{}, path...), "--no-such-flag")...)
 		check(strings.Join(path, " ")+" usage", r.stdout+r.stderr)
+	}
+	// The check itself sees a command split over a line break, and the
+	// naming renames one, but not a word that is no command.
+	assert.Len(t, use.FindAllString("answer it with aveline\narchive, or aveline\n  skills status", -1), 2)
+	assert.Equal(t, "with aveline2\narchive. aveline2\n  skills status; aveline2\n--help; the old aveline\nprogram; .aveline\nskill",
+		spoken("with aveline\narchive. aveline\n  skills status; aveline\n--help; the old aveline\nprogram; .aveline\nskill", "aveline2"))
+	for _, c := range [][]string{{"skills"}, {"wait"}} {
+		text := runIn(t, sub, "", append(c, "--help")...).stdout
+		assert.NotRegexp(t, `(?m)(^|[^A-Za-z0-9_./$-])aveline$`, text, "%v", c)
+		assert.Regexp(t, `(?m) aveline2$`, text, "%v", c)
 	}
 	help := runIn(t, sub, "", "--help").stdout
 	assert.Contains(t, help, "Usage:\n  aveline2 [command]")
@@ -739,15 +750,18 @@ func TestAKeyInAPointerIsNeverRepeated(t *testing.T) {
 	const secret = "wsa_Sup3rSecretSup3rSecretSup3rSecret"
 	const password = "hunter2hunter2"
 	for what, text := range map[string]string{
-		"a key as a value":                 "profile = \"" + secret + "\"\n",
-		"a key under token":                "profile = \"acme\"\ntoken = \"" + secret + "\"\n",
-		"a key as a key's name":            secret + " = \"x\"\n",
-		"a key on a line that is not TOML": "profile = \"acme\"\n" + secret + "\n",
-		"a key alone":                      secret,
-		"a key in the address":             "api_url = \"https://agent:" + secret + "@a.example.com\"\nworkspace = \"acme\"\n",
-		"a password in the address":        "api_url = \"https://ann:" + password + "@a.example.com\"\nworkspace = \"acme\"\n",
-		"a name in the address":            "api_url = \"https://" + password + "@a.example.com\"\nworkspace = \"acme\"\n",
-		"not TOML, with a password":        "profile = \"acme\"\npassword: " + password + "\n",
+		"a key as a value":                   "profile = \"" + secret + "\"\n",
+		"a key under token":                  "profile = \"acme\"\ntoken = \"" + secret + "\"\n",
+		"a key as a key's name":              secret + " = \"x\"\n",
+		"a key on a line that is not TOML":   "profile = \"acme\"\n" + secret + "\n",
+		"a key alone":                        secret,
+		"a key in the address":               "api_url = \"https://agent:" + secret + "@a.example.com\"\nworkspace = \"acme\"\n",
+		"a password in the address":          "api_url = \"https://ann:" + password + "@a.example.com\"\nworkspace = \"acme\"\n",
+		"a name in the address":              "api_url = \"https://" + password + "@a.example.com\"\nworkspace = \"acme\"\n",
+		"not TOML, with a password":          "profile = \"acme\"\npassword: " + password + "\n",
+		"a key in a comment":                 "# " + secret + "\nprofile = \"acme\"\n",
+		"a short value that starts as a key": "workspace = \"wsa_short\"\napi_url = \"https://a.example.com\"\n",
+		"a key after a mark":                 "profile = \"acme\" # key=" + secret + "\n",
 	} {
 		require.NoError(t, os.WriteFile(pointer, []byte(text), 0o644))
 		for _, args := range [][]string{{"skill", "status"}, {"skill", "install"}, {"skill", "install", "--profile", "acme"}, {"whoami"}, {"docs"}} {
@@ -755,7 +769,7 @@ func TestAKeyInAPointerIsNeverRepeated(t *testing.T) {
 			all := r.stdout + r.stderr
 			assert.NotContains(t, all, secret, "%s: %v", what, args)
 			assert.NotContains(t, all, password, "%s: %v", what, args)
-			assert.NotContains(t, all, "wsa_", "%s: %v", what, args)
+			assert.NotContains(t, all, "wsa_short", "%s: %v", what, args)
 		}
 		st := one(t, runIn(t, sub, "", "skill", "status"))
 		assert.Nil(t, st["pointer"], what)
@@ -763,6 +777,31 @@ func TestAKeyInAPointerIsNeverRepeated(t *testing.T) {
 		raw, _ := os.ReadFile(pointer)
 		assert.Equal(t, text, string(raw), what)
 	}
+	// The mark alone is not a key: a saved profile whose name holds it,
+	// and a comment that mentions it, are read as before.
+	_, err = config.Save(config.Config{Default: "acme", Profiles: map[string]config.Profile{
+		"acme":      {APIURL: f.srv.URL, Workspace: "acme", Token: testKey},
+		"aws_wsa_x": {APIURL: f.srv.URL, Workspace: "acme", Token: testKey},
+	}})
+	require.NoError(t, err)
+	for what, text := range map[string]string{
+		"a profile with the mark in its name": "profile = \"aws_wsa_x\"\n",
+		"a comment that mentions the mark":    "# keys start wsa_ and never go here\nprofile = \"aws_wsa_x\"\n",
+		"the mark inside a longer name":       "profile = \"aws_wsa_x\" # not_wsa_abcdefghijklmnopqrstuvwxyz\n",
+	} {
+		require.NoError(t, os.WriteFile(pointer, []byte(text), 0o644))
+		st := one(t, runIn(t, sub, "", "skill", "status"))
+		assert.NotContains(t, st, "pointer_problem", what)
+		assert.Equal(t, map[string]any{"path": pointer, "profile": "aws_wsa_x"}, st["pointer"], what)
+		ptr, err := config.FindPointer(sub)
+		require.NoError(t, err, what)
+		assert.Equal(t, "aws_wsa_x", ptr.Profile, what)
+	}
+	require.NoError(t, os.Remove(pointer))
+	r := runIn(t, sub, "", "skill", "install", "--profile", "aws_wsa_x")
+	require.Equal(t, 0, r.code, r.stderr)
+	assert.Equal(t, "written", one(t, r)["pointer"])
+
 	// A file that is not TOML is named by its line only.
 	require.NoError(t, os.WriteFile(pointer, []byte("profile = \"acme\"\npassword: "+password+"\n"), 0o644))
 	st := one(t, runIn(t, sub, "", "skill", "status"))
