@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/aveline-ai/cli/internal/config"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -23,32 +24,217 @@ func TestCommandNameIsAFlagElseTheEnvironmentElseTheProgramsName(t *testing.T) {
 		// A wrapper named X that starts X-bin: X is what is typed.
 		{"", "", "/Users/x/bin/aveline2-bin", "aveline2", commandFromArgv},
 		{"", "", `C:\tools\aveline2.exe`, "aveline2", commandFromArgv},
-		// Not a name: a test binary, a temporary build, nothing.
-		{"", "", "/tmp/go-build1/b001/cmd.test", "aveline", commandFromDefault},
-		{"", "", "/tmp/Aveline", "aveline", commandFromDefault},
 		{"", "", "", "aveline", commandFromDefault},
-		{"", "", "-bin", "aveline", commandFromDefault},
 		// The environment wins over the program's name, the flag over both.
 		{"", "av", "/x/aveline2-bin", "av", commandFromEnv},
 		{"aveline2", "av", "/x/aveline", "aveline2", commandFromFlag},
+		{"aveline2", "", "/x/Not_A_Name", "aveline2", commandFromFlag},
+		{"", "aveline2", "/x/Not_A_Name", "aveline2", commandFromEnv},
 		// A given name is never cleaned.
 		{"aveline2-bin", "", "", "aveline2-bin", commandFromFlag},
 	} {
-		name, source, err := commandFrom(c.flag, c.env, c.argv0)
+		name, source, problem, err := commandFrom(c.flag, c.env, c.argv0)
 		require.NoError(t, err, "%+v", c)
 		assert.Equal(t, c.name, name, "%+v", c)
 		assert.Equal(t, c.source, source, "%+v", c)
+		assert.Empty(t, problem, "%+v", c)
+	}
+	// A program's name that cannot be used is never passed over in
+	// silence: the name falls back to aveline, and a problem says so.
+	for _, argv0 := range []string{"/tmp/go-build1/b001/cmd.test", "/tmp/Aveline", "/x/aveline_2", "/x/" + strings.Repeat("a", 32), "/x/aveline2.exe-bin", "/usr/bin/env", "/x/run", "/x/doc-bin"} {
+		name, source, problem, err := commandFrom("", "", argv0)
+		require.NoError(t, err, argv0)
+		assert.Equal(t, "aveline", name, argv0)
+		assert.Equal(t, commandFromDefault, source, argv0)
+		assert.Contains(t, problem, "cannot be the command's name", argv0)
+		assert.Contains(t, problem, "--as NAME", argv0)
+		assert.Contains(t, problem, "$AVELINE_COMMAND", argv0)
 	}
 	// A name is only a name: anything that could carry text is refused,
 	// never trimmed into one.
 	for _, bad := range []string{"Aveline", "aveline 2", "a b", "-x", "a_b", "a.b", "a/b", "a`b", "a\nb", "run this", "$(x)", strings.Repeat("a", 32), "é"} {
-		_, _, err := commandFrom(bad, "", "aveline")
+		_, _, _, err := commandFrom(bad, "", "aveline")
 		assert.Error(t, err, bad)
-		_, _, err = commandFrom("", bad, "aveline")
+		_, _, _, err = commandFrom("", bad, "aveline")
 		assert.Error(t, err, bad)
 		assert.False(t, validCommand(bad), bad)
+		assert.Contains(t, unusable(bad), "not a command's name", bad)
 	}
 	assert.True(t, validCommand(strings.Repeat("a", 31)))
+	assert.Empty(t, unusable(strings.Repeat("z", 31)))
+	// A word the text itself uses where a command stands: written for
+	// it, the text could not be read back.
+	for _, word := range []string{"run", "a", "doc", "the", "docs", "thread", "search", "add", "why", "with", "text", "it", "read", "write", "never"} {
+		assert.Contains(t, unusable(word), "a word the skill's own text uses", word)
+		_, _, _, err := commandFrom(word, "", "aveline")
+		assert.Error(t, err, word)
+		_, _, _, err = commandFrom("", word, "aveline")
+		assert.Error(t, err, word)
+		assert.NotEqual(t, skillBody(), unnamed(named(skillBody(), word), word), word)
+	}
+	// Another program's name: never the tool's.
+	for _, other := range []string{"sh", "bash", "zsh", "sudo", "env", "git", "rm", "curl", "ssh", "python", "python3", "node", "npx", "docker", "claude"} {
+		assert.Contains(t, unusable(other), "another program", other)
+		_, _, _, err := commandFrom(other, "", "aveline")
+		assert.Error(t, err, other)
+	}
+	// Every name that is usable reads back, whatever it is.
+	for _, ok := range []string{"aveline2", "av", "aveline-v2", "a2", "x", "aveline2-bin", "0"} {
+		assert.Empty(t, unusable(ok), ok)
+		assert.Equal(t, skillBody(), unnamed(named(skillBody(), ok), ok), ok)
+		state, _, command, _ := readSkill(skillFileFor(ok))
+		assert.Equal(t, skillCurrent, state, ok)
+		assert.Equal(t, ok, command, ok)
+	}
+}
+
+// A file that declares a name this tool would refuse is not the
+// tool's, even when its text is that name's rendering to the byte.
+func TestAFileForARefusedNameIsEdited(t *testing.T) {
+	for _, name := range []string{"sh", "sudo", "curl", "run", "doc", "a"} {
+		state, _, command, reason := readSkill(skillFileFor(name))
+		assert.Equal(t, skillEdited, state, name)
+		assert.Empty(t, command, name)
+		assert.NotEmpty(t, reason, name)
+	}
+	root, sub, _ := scratch(t)
+	for _, name := range []string{"sh", "sudo", "git", "run", "doc", "the"} {
+		for _, verb := range [][]string{{"skill", "install"}, {"skill", "status"}, {"skill", "print"}, {"guide"}} {
+			r := runIn(t, sub, "", append(verb, "--as", name)...)
+			assert.Equal(t, ExitUsage, r.code, "%s %v", name, verb)
+			assert.Empty(t, r.stdout, "%s %v", name, verb)
+		}
+		t.Setenv("AVELINE_COMMAND", name)
+		assert.Equal(t, ExitUsage, runIn(t, sub, "", "skill", "install").code, name)
+		t.Setenv("AVELINE_COMMAND", "")
+	}
+	assert.Empty(t, files(t, root))
+	r := runIn(t, sub, "", "skill", "install", "--as", "run")
+	assert.Contains(t, r.stderr, "a word the skill's own text uses")
+	r = runIn(t, sub, "", "skill", "install", "--as", "sudo")
+	assert.Contains(t, r.stderr, "the name of another program")
+}
+
+// Started under a name that cannot be used, with none given: the text
+// would say aveline, which may be another program here. Install and
+// print refuse; status and whoami say so and do not fail.
+func TestAProgramNameThatCannotBeUsedIsSaid(t *testing.T) {
+	root, sub, _ := scratch(t)
+	f := newFake(t).on("GET /whoami", 200, whoamiBody).on("GET /whoami", 200, whoamiBody)
+	_, err := configSaveFor(f)
+	require.NoError(t, err)
+	was := programName
+	t.Cleanup(func() { programName = was })
+	for _, argv0 := range []string{"/opt/tools/Aveline_V2", "/x/aveline2.exe-bin", "/x/" + strings.Repeat("a", 32)} {
+		programName = func() string { return argv0 }
+		for _, verb := range []string{"install", "print"} {
+			r := runIn(t, sub, "", "skill", verb)
+			assert.Equal(t, ExitUsage, r.code, argv0)
+			assert.Empty(t, r.stdout)
+			assert.Contains(t, r.stderr, "cannot be the command's name")
+			assert.Contains(t, r.stderr, "--as NAME")
+			assert.Contains(t, r.stderr, "$AVELINE_COMMAND")
+		}
+		assert.Empty(t, files(t, root), "nothing written")
+		st := runIn(t, sub, "", "skill", "status")
+		assert.Equal(t, ExitOutOfSync, st.code)
+		s := one(t, st)
+		assert.Contains(t, s["command_problem"], "cannot be the command's name")
+		assert.Contains(t, s["tell"], "$AVELINE_COMMAND")
+		assert.Equal(t, "aveline", s["command_in_use"])
+		assert.Equal(t, commandFromDefault, s["command_source"])
+	}
+	// whoami never fails for it, and says it with whatever else it says.
+	out, _ := whoamiIn(t, sub)
+	skill := out["skill"].(map[string]any)
+	assert.Contains(t, skill["command_problem"], "cannot be the command's name")
+	assert.Contains(t, skill["tell"], "--as NAME")
+	assert.Contains(t, skill["tell"], "no using-aveline skill")
+	// The guide still prints, with a line on stderr.
+	g := run(t, "guide", "start")
+	assert.Equal(t, 0, g.code)
+	assert.Contains(t, g.stdout, "`aveline whoami`")
+	assert.Contains(t, g.stderr, "cannot be the command's name")
+
+	// Given a name, all is well: the program's own is not asked.
+	r := runIn(t, sub, "", "skill", "install", "--as", "aveline2")
+	require.Equal(t, 0, r.code, r.stderr)
+	t.Setenv("AVELINE_COMMAND", "aveline2")
+	s := one(t, runIn(t, sub, "", "skill", "status"))
+	assert.NotContains(t, s, "command_problem")
+	assert.NotContains(t, s, "tell")
+	out, _ = whoamiIn(t, sub)
+	assert.NotContains(t, out, "skill")
+}
+
+// Run by another name, this CLI never sends its reader to a program
+// called aveline: every command's help and usage, the root's, and what
+// it says when it refuses.
+func TestNoHelpOrErrorNamesAvelineUnderAnotherName(t *testing.T) {
+	_, sub, _ := scratch(t)
+	t.Setenv("AVELINE_COMMAND", "aveline2")
+	a := &app{name: "aveline2"}
+	root := a.root()
+	// Every word that may follow the command's name: its commands and
+	// their verbs, and a flag.
+	words := map[string]bool{}
+	var paths [][]string
+	var walk func(c *cobra.Command, path []string)
+	walk = func(c *cobra.Command, path []string) {
+		paths = append(paths, path)
+		for _, sub := range c.Commands() {
+			words[sub.Name()] = true
+			walk(sub, append(append([]string{}, path...), sub.Name()))
+		}
+	}
+	walk(root, nil)
+	require.Greater(t, len(paths), 40)
+	require.True(t, words["whoami"] && words["skill"] && words["install"] && words["login"])
+	use := regexp.MustCompile(`(^|[^A-Za-z0-9_./$-])aveline (--?[a-z]|[a-z][a-z-]*)`)
+	check := func(what, text string) {
+		for _, m := range use.FindAllStringSubmatch(text, -1) {
+			if strings.HasPrefix(m[2], "-") || words[m[2]] {
+				at := strings.Index(text, m[0])
+				assert.Fail(t, "aveline named as the command", "%s: ...%s...", what, text[max(0, at-40):min(len(text), at+60)])
+			}
+		}
+	}
+	for _, path := range paths {
+		r := runIn(t, sub, "", append(append([]string{}, path...), "--help")...)
+		require.Equal(t, 0, r.code, "%v: %s", path, r.stderr)
+		check(strings.Join(path, " ")+" --help", r.stdout)
+		assert.Contains(t, r.stdout, "aveline2", "%v", path)
+		// A usage error of each command.
+		r = runIn(t, sub, "", append(append([]string{}, path...), "--no-such-flag")...)
+		check(strings.Join(path, " ")+" usage", r.stdout+r.stderr)
+	}
+	help := runIn(t, sub, "", "--help").stdout
+	assert.Contains(t, help, "Usage:\n  aveline2 [command]")
+	assert.Contains(t, help, "3 no key (aveline2 login)")
+	assert.Contains(t, help, "  aveline2 whoami ")
+	// What it says when it refuses, or needs a verb.
+	for _, args := range [][]string{{"skill"}, {"guide", "nosuch"}, {"whoami"}, {"nosuch"}, {"skill", "install", "--profile", "nosuch"}, {"docs", "--q"}, {"login"}} {
+		r := runIn(t, sub, "", args...)
+		assert.NotEqual(t, 0, r.code, "%v", args)
+		check(strings.Join(args, " "), r.stdout+r.stderr)
+	}
+	assert.Contains(t, runIn(t, sub, "", "skill").stderr, "aveline2 skill install, aveline2 skill status or aveline2 skill print")
+	// A copy that is not the tool's: the reason names the command too.
+	path := filepath.Join(filepath.Dir(filepath.Dir(sub)), filepath.FromSlash(skillRel))
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte("mine\n"), 0o644))
+	r := runIn(t, sub, "", "skill", "install")
+	assert.Equal(t, ExitRefused, r.code)
+	assert.Contains(t, r.stderr, "aveline2 skill install did not write it")
+	check("edited", r.stderr)
+	st := runIn(t, sub, "", "skill", "status")
+	assert.Contains(t, st.stdout, "aveline2 skill install did not write it")
+	check("status", st.stdout)
+
+	// And by its own name nothing changes.
+	t.Setenv("AVELINE_COMMAND", "")
+	assert.Contains(t, runIn(t, sub, "", "--help").stdout, "Usage:\n  aveline [command]")
+	assert.Contains(t, runIn(t, sub, "", "skill").stderr, "aveline skill install, aveline skill status or aveline skill print")
 }
 
 // Rendered for another name, the text changes where it names the
@@ -133,6 +319,20 @@ func TestGuideUsesTheCommandsName(t *testing.T) {
 	assert.Contains(t, r.stdout, "`aveline2 whoami`")
 	assert.Contains(t, r.stdout, "    aveline2 doc edit SLUG")
 	assert.NotRegexp(t, "(?m)(^|[ (`])aveline ", r.stdout)
+
+	// For a longer name the lines are longer by that much where they
+	// name the command, and by no more: the caps follow the name.
+	extra := len("aveline2") - len(defaultCommand)
+	widest := 0
+	for _, line := range strings.Split(r.stdout, "\n") {
+		if strings.HasPrefix(line, "    aveline2 ") {
+			assert.LessOrEqual(t, len(line), 100+extra, "too wide a command: %q", line)
+			widest = max(widest, len(line))
+		} else {
+			assert.LessOrEqual(t, len(line), 76+extra*strings.Count(line, "aveline2 "), "too wide: %q", line)
+		}
+	}
+	assert.Equal(t, 100+extra, widest, "the longest command is as long as the cap, on purpose")
 
 	t.Setenv("AVELINE_COMMAND", "aveline2")
 	assert.Equal(t, r.stdout, run(t, "guide").stdout)
@@ -396,7 +596,14 @@ func TestSkillInstallWritesThePointerOnlyWhenAskedAndNeverOverOne(t *testing.T) 
 	assert.Equal(t, "written", out["pointer"])
 	assert.Equal(t, pointer, out["pointer_path"])
 	assert.Equal(t, map[string]any{"path": pointer, "profile": "acme"}, out["pointer_names"])
-	assert.NotContains(t, out, "tell")
+	// What was written is said plainly, for the person.
+	tell = out["tell"].(string)
+	assert.Contains(t, tell, "Wrote "+pointer+", which names the profile \"acme\"")
+	assert.Contains(t, tell, "every later `aveline` command run in this project's folders now uses that profile's workspace")
+	assert.Contains(t, tell, "\"acme\" is a profile saved on this computer: if the file is committed, each other computer needs a profile of that name")
+	assert.Contains(t, tell, "holds no key and no address")
+	assert.NotContains(t, tell, "stands in place of")
+	assert.NotContains(t, tell, f.srv.URL)
 	assert.Equal(t, "profile = \"acme\"\n", read())
 	assert.NotContains(t, read(), testKey)
 	assert.NotContains(t, read(), f.srv.URL)
@@ -461,33 +668,103 @@ func TestSkillInstallWritesThePointerOnlyWhenAskedAndNeverOverOne(t *testing.T) 
 	assert.True(t, os.IsNotExist(err), "nothing was written through the link")
 }
 
-func TestThePointerOutsideARepositoryAndWithUser(t *testing.T) {
+func TestProfileGoesWithAProjectsInstallOnly(t *testing.T) {
 	root, sub, userHome := scratch(t)
 	f := newFake(t)
 	_, err := configSaveFor(f)
 	require.NoError(t, err)
+	dir := filepath.Join(root, "lib")
 
-	// --user in a project, with a profile: the skill goes to the home
-	// folder, the pointer to the project's root.
-	r := runIn(t, sub, "", "skill", "install", "--user", "--profile", "acme", "--as", "aveline2")
+	for _, args := range [][]string{
+		{"skill", "install", "--user", "--profile", "acme"},
+		{"skill", "install", "--dir", dir, "--profile", "acme"},
+		{"--profile", "acme", "skill", "install", "--user"},
+	} {
+		r := runIn(t, sub, "", args...)
+		assert.Equal(t, ExitUsage, r.code, "%v", args)
+		assert.Contains(t, r.stderr, "--profile writes the project's .aveline, which belongs to a project's install")
+		assert.Empty(t, r.stdout)
+	}
+	assert.Empty(t, files(t, root), "nothing written in the project")
+	assert.Empty(t, files(t, userHome), "nothing written in the home folder")
+
+	// Outside a repository, --user says there is no project here.
+	outside, _ := filepath.EvalSymlinks(t.TempDir())
+	r := runIn(t, outside, "", "skill", "install", "--user", "--as", "aveline2")
 	require.Equal(t, 0, r.code, r.stderr)
 	out := one(t, r)
-	assert.Equal(t, "user", out["where"])
-	assert.Equal(t, "written", out["pointer"])
-	assert.Equal(t, []string{".aveline"}, files(t, root))
-	assert.Equal(t, []string{skillRel}, files(t, userHome))
-
-	// Outside any repository: nothing to write a pointer in, and said.
-	outside, _ := filepath.EvalSymlinks(t.TempDir())
-	r = runIn(t, outside, "", "skill", "install", "--user", "--profile", "acme", "--as", "aveline2")
-	require.Equal(t, 0, r.code, r.stderr)
-	out = one(t, r)
-	assert.Equal(t, "none", out["pointer"])
-	assert.Contains(t, out["pointer_problem"], "not inside a git repository")
-	assert.Contains(t, out["tell"], "`aveline2 skill install --profile PROFILE`")
-	assert.Empty(t, files(t, outside))
-	r = runIn(t, outside, "", "skill", "install", "--user", "--as", "aveline2")
-	out = one(t, r)
 	assert.Equal(t, "none", out["pointer"])
 	assert.Contains(t, out["tell"], "This is not inside a project.")
+	assert.Contains(t, out["tell"], "`aveline2 skill install --profile PROFILE`")
+	assert.Empty(t, files(t, outside))
+}
+
+// A .aveline in a folder above the repository is the one a run here
+// uses until the project has its own: writing one says what it now
+// stands in place of.
+func TestAWrittenPointerSaysWhatItShadows(t *testing.T) {
+	home(t, nil)
+	f := newFake(t)
+	_, err := configSaveFor(f)
+	require.NoError(t, err)
+	above, _ := filepath.EvalSymlinks(t.TempDir())
+	root := filepath.Join(above, "proj")
+	require.NoError(t, os.MkdirAll(filepath.Join(root, ".git"), 0o755))
+	t.Setenv("HOME", t.TempDir())
+	upper := filepath.Join(above, config.PointerFile)
+	require.NoError(t, os.WriteFile(upper, []byte("profile = \"other\"\n"), 0o644))
+
+	// None given: the one above is the one in use, and is kept.
+	out := one(t, runIn(t, root, "", "skill", "install"))
+	assert.Equal(t, "kept", out["pointer"])
+	assert.Equal(t, upper, out["pointer_path"])
+
+	r := runIn(t, root, "", "skill", "install", "--profile", "acme")
+	require.Equal(t, 0, r.code, r.stderr)
+	out = one(t, r)
+	assert.Equal(t, "written", out["pointer"])
+	assert.Equal(t, filepath.Join(root, config.PointerFile), out["pointer_path"])
+	assert.Contains(t, out["tell"], fmt.Sprintf("It stands in place of %s (which names the profile \"other\") for everything in this project.", upper))
+	raw, _ := os.ReadFile(upper)
+	assert.Equal(t, "profile = \"other\"\n", string(raw), "the one above is as it was")
+}
+
+// A key in a .aveline is never repeated, wherever in the file it is.
+func TestAKeyInAPointerIsNeverRepeated(t *testing.T) {
+	root, sub, _ := scratch(t)
+	f := newFake(t)
+	_, err := configSaveFor(f)
+	require.NoError(t, err)
+	pointer := filepath.Join(root, config.PointerFile)
+	const secret = "wsa_Sup3rSecretSup3rSecretSup3rSecret"
+	const password = "hunter2hunter2"
+	for what, text := range map[string]string{
+		"a key as a value":                 "profile = \"" + secret + "\"\n",
+		"a key under token":                "profile = \"acme\"\ntoken = \"" + secret + "\"\n",
+		"a key as a key's name":            secret + " = \"x\"\n",
+		"a key on a line that is not TOML": "profile = \"acme\"\n" + secret + "\n",
+		"a key alone":                      secret,
+		"a key in the address":             "api_url = \"https://agent:" + secret + "@a.example.com\"\nworkspace = \"acme\"\n",
+		"a password in the address":        "api_url = \"https://ann:" + password + "@a.example.com\"\nworkspace = \"acme\"\n",
+		"a name in the address":            "api_url = \"https://" + password + "@a.example.com\"\nworkspace = \"acme\"\n",
+		"not TOML, with a password":        "profile = \"acme\"\npassword: " + password + "\n",
+	} {
+		require.NoError(t, os.WriteFile(pointer, []byte(text), 0o644))
+		for _, args := range [][]string{{"skill", "status"}, {"skill", "install"}, {"skill", "install", "--profile", "acme"}, {"whoami"}, {"docs"}} {
+			r := runIn(t, sub, "", args...)
+			all := r.stdout + r.stderr
+			assert.NotContains(t, all, secret, "%s: %v", what, args)
+			assert.NotContains(t, all, password, "%s: %v", what, args)
+			assert.NotContains(t, all, "wsa_", "%s: %v", what, args)
+		}
+		st := one(t, runIn(t, sub, "", "skill", "status"))
+		assert.Nil(t, st["pointer"], what)
+		assert.NotEmpty(t, st["pointer_problem"], what)
+		raw, _ := os.ReadFile(pointer)
+		assert.Equal(t, text, string(raw), what)
+	}
+	// A file that is not TOML is named by its line only.
+	require.NoError(t, os.WriteFile(pointer, []byte("profile = \"acme\"\npassword: "+password+"\n"), 0o644))
+	st := one(t, runIn(t, sub, "", "skill", "status"))
+	assert.Contains(t, st["pointer_problem"], "(line 2)")
 }

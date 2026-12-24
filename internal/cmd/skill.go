@@ -165,7 +165,7 @@ func readSkill(text string) (state string, installed *int, command string, reaso
 		name = strings.TrimPrefix(stated[0][1], " ")
 		// The tool writes no command line for aveline, so a file that
 		// states it is not the tool's either.
-		if !validCommand(name) || name == defaultCommand || " "+name != stated[0][1] {
+		if unusable(name) != "" || name == defaultCommand || " "+name != stated[0][1] {
 			return skillEdited, &v, "", "the command it states is not a name this tool writes: aveline skill install did not write it"
 		}
 	}
@@ -261,8 +261,10 @@ func reason(err error) string {
 }
 
 // find says what is at a place, reading only.
-func (p skillPlace) find() skillFound {
-	f := skillFound{State: skillMissing, Version: skillVersion, Path: p.path()}
+func (p skillPlace) find(name string) (f skillFound) {
+	// What it says of a file names the command as it is run here.
+	defer func() { f.Reason = spoken(f.Reason, name) }()
+	f = skillFound{State: skillMissing, Version: skillVersion, Path: p.path()}
 	there, err := p.walk(false)
 	if err != nil {
 		f.State, f.Reason, f.blocked = skillEdited, err.Error(), true
@@ -420,10 +422,10 @@ func skillWanted(cwd, name string) (advice skillAdvice, wanted bool) {
 	}
 	var places []at
 	if p, ok := repoSkills(cwd); ok {
-		places = append(places, at{p.find(), name + " skill install", "repo"})
+		places = append(places, at{p.find(name), name + " skill install", "repo"})
 	}
 	if p, err := userSkills(); err == nil {
-		places = append(places, at{p.find(), name + " skill install --user", "user"})
+		places = append(places, at{p.find(name), name + " skill install --user", "user"})
 	}
 	if len(places) == 0 {
 		return skillAdvice{}, false
@@ -684,21 +686,38 @@ func pointerFor(cwd, profile, name string) pointerAnswer {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return pointerAnswer{state: "none", problem: "cannot read " + path + ": " + reason(err), tell: "No .aveline was written: " + path + " cannot be read."}
 	}
+	// One in a folder above, which this one will stand in place of
+	// for the project: looked for before writing, and said.
+	shadows := ""
+	if above := filepath.Dir(root); above != root {
+		switch up, problem := pointerHere(above); {
+		case problem != "":
+			shadows = " It stands in place of a .aveline in a folder above, which cannot be used: " + problem + "."
+		case up != nil:
+			shadows = fmt.Sprintf(" It stands in place of %s (which names %s) for everything in this project.", up.Path, up.names())
+		}
+	}
 	seen := &pointerSeen{Path: path, Profile: profile}
 	if err := writePointer(root, profile); err != nil {
 		return pointerAnswer{state: "none", problem: "cannot write " + path + ": " + reason(err), tell: "No .aveline was written: " + path + " cannot be written."}
 	}
-	return pointerAnswer{state: "written", seen: seen}
+	return pointerAnswer{state: "written", seen: seen, tell: fmt.Sprintf(
+		"Wrote %s, which names the profile %q: every later `%s` command run in this project's folders now uses that profile's workspace.%s %q is a profile saved on this computer: if the file is committed, each other computer needs a profile of that name (`%s login --profile %s ...`). The file holds no key and no address.",
+		path, profile, name, shadows, profile, name, profile)}
 }
 
 const skillNaming = `The text names the command it tells its reader to run. That is the
 name this CLI is run by: --as NAME, else $AVELINE_COMMAND (a wrapper
 script exports it), else the program's own name when that is a name
 (without a folder, a .exe or a trailing -bin), else aveline. A name is
-lower-case letters, digits and hyphens, 31 at most: anything else is
-refused. A file for another name than aveline says so in its metadata
-(command: NAME), and is this CLI's text rendered for that name, to the
-byte.`
+lower-case letters, digits and hyphens, 31 at most; it is not another
+program's (sh, sudo, git, curl and the like) and not a word the text
+itself uses (run, doc): anything else is refused. When the program's
+own name cannot be used and none is given, install and print refuse
+and status says so, since the text would name a command that may be
+another program here. A file for another name than aveline says so in
+its metadata (command: NAME), and is this CLI's text rendered for that
+name, to the byte.`
 
 func (a *app) skillInstallCmd() *cobra.Command {
 	var user, force bool
@@ -721,9 +740,13 @@ nothing else under .claude: no settings, no CLAUDE.md, no other skill.
 The skill loads by itself in a project that has a .aveline file. With
 --profile NAME (a saved profile; given on the command line, never taken
 from the environment) and no .aveline at the repository's root, install
-also writes one there, holding only: profile = "NAME". A .aveline that
-is there is never changed, whatever it names. No key and no address is
-ever written.
+also writes one there, holding only: profile = "NAME", and tell says
+what that changes (every later command in the project uses that
+profile's workspace; other computers need a profile of that name; a
+.aveline in a folder above that it now stands in place of). A .aveline
+that is there is never changed, whatever it names. No key and no
+address is ever written. --profile goes with a project's install only:
+with --user or --dir it is refused.
 
 Prints {ok, action, path, version, installed_version, where, command,
 command_source, pointer}. action is "installed" (nothing was there),
@@ -733,8 +756,8 @@ version written for another command's name: command_was says which),
 "replaced" (--force; replaced: {state, reason} says what was there).
 pointer is "written", "kept" (one is there: pointer_path and
 pointer_names say where and what it names) or "none"; tell, when
-present, is a sentence for the person (no .aveline and how to add one;
-one that names something else). A file whose text is not one this CLI
+present, is for the person (what a written .aveline changes; no
+.aveline and how to add one; one that names something else). A file whose text is not one this CLI
 released (edited, or never this tool's), or that claims a later version
 than this CLI has, is left alone and refused (exit 5, saying why)
 unless --force. What a file says of its own version proves nothing:
@@ -756,9 +779,15 @@ to replace; a folder that cannot be written).
 			if err != nil {
 				return err
 			}
-			name, source, err := a.command(as, true)
+			name, source, problem, err := a.command(as, true)
 			if err != nil {
 				return usage("%s", err)
+			}
+			if problem != "" {
+				return usage("%s Nothing was written.", problem)
+			}
+			if a.profile != "" && where != "repo" {
+				return usage("--profile writes the project's .aveline, which belongs to a project's install: leave out --user and --dir (or leave out --profile, and add the .aveline to the project separately)")
 			}
 			// Only a profile named on this command line: never the
 			// environment's, never a default.
@@ -775,7 +804,7 @@ to replace; a folder that cannot be written).
 					return usage("no saved profile %q, so no .aveline naming it is written: run %s login --profile %s --api-url https://<instance> --workspace <slug> first, or leave --profile out", profile, name, profile)
 				}
 			}
-			was := place.find()
+			was := place.find(name)
 			action := ""
 			switch {
 			case was.State == skillMissing:
@@ -844,7 +873,9 @@ no usable path. With --dir PATH: {..., dir} for that skills folder
 alone.
 
 command is the name a copy calls this CLI by, and command_in_use the
-one it is run by here (command_source says how that is known). A copy
+one it is run by here (command_source says how that is known;
+command_problem and tell say when the program's own name could not be
+used, so that aveline is only a fallback). A copy
 is current for any name. When the copy your sessions load (your own,
 else the project's) uses another name than the one in use,
 command_differs is true and tell says so in a sentence for the person:
@@ -865,11 +896,14 @@ status does when a checkout differs), 2. It reads only.
 ` + skillOther,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			name, source, err := a.command(as, true)
+			name, source, problem, err := a.command(as, true)
 			if err != nil {
 				return usage("%s", err)
 			}
 			out := map[string]any{"ok": true, "version": skillVersion, "command_in_use": name, "command_source": source}
+			if problem != "" {
+				out["command_problem"], out["tell"] = problem, problem
+			}
 			var places []skillFound
 			var loaded *skillFound
 			if dir != "" {
@@ -877,7 +911,7 @@ status does when a checkout differs), 2. It reads only.
 				if err != nil {
 					return err
 				}
-				f := place.find()
+				f := place.find(name)
 				out["dir"], places = f, []skillFound{f}
 				if f.State == skillCurrent {
 					loaded = &f
@@ -885,14 +919,14 @@ status does when a checkout differs), 2. It reads only.
 			} else {
 				out["repo"], out["user"] = nil, nil
 				if p, ok := repoSkills(a.cwd); ok {
-					f := p.find()
+					f := p.find(name)
 					out["repo"], places = f, append(places, f)
 					if f.State == skillCurrent {
 						loaded = &f
 					}
 				}
 				if p, err := userSkills(); err == nil {
-					f := p.find()
+					f := p.find(name)
 					out["user"], places = f, append(places, f)
 					if f.State == skillCurrent {
 						loaded = &f
@@ -909,7 +943,8 @@ status does when a checkout differs), 2. It reads only.
 			out["current"] = have && !older
 			if loaded != nil && loaded.Command != name {
 				out["command_differs"] = true
-				out["tell"] = fmt.Sprintf("The using-aveline skill at %s calls the command `%s`, and here this CLI is run as `%s`: a session that follows it would run another program. `%s skill install` (with --user for your own copy) rewrites it for `%s`.", loaded.Path, loaded.Command, name, name, name)
+				before, _ := out["tell"].(string)
+				out["tell"] = strings.TrimSpace(before + " " + fmt.Sprintf("The using-aveline skill at %s calls the command `%s`, and here this CLI is run as `%s`: a session that follows it would run another program. `%s skill install` (with --user for your own copy) rewrites it for `%s`.", loaded.Path, loaded.Command, name, name, name))
 			}
 			seen, problem := pointerHere(a.cwd)
 			out["pointer"] = seen
@@ -946,9 +981,12 @@ the checksum of the rest) and the guide's text.
 Exits 0, 2.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			name, _, err := a.command(as, true)
+			name, _, problem, err := a.command(as, true)
 			if err != nil {
 				return usage("%s", err)
+			}
+			if problem != "" {
+				return usage("%s", problem)
 			}
 			fmt.Fprint(a.stdout, skillFileFor(name))
 			return nil

@@ -290,9 +290,12 @@ not have, or a --as that is not a name.`,
 			}
 			// A bad --as is refused; a bad $AVELINE_COMMAND does not
 			// stop a session from reading the guide.
-			name, _, err := a.command(as, as != "")
+			name, _, problem, err := a.command(as, as != "")
 			if err != nil {
 				return usage("%s", err)
+			}
+			if problem != "" {
+				fmt.Fprintln(a.stderr, "aveline: "+problem)
 			}
 			text, ok := guideText(topic)
 			if !ok {

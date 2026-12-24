@@ -149,9 +149,11 @@ this CLI cannot vouch for in either place (a current copy in the other
 or not), or the copy your sessions load calls the command by another
 name than the one this CLI is run by here, skill: {state,
 installed_version, version, path, where, reason, command,
-command_in_use, install, tell}. where is "repo" or "user": the place
+command_in_use, command_problem, install, tell}. where is "repo" or "user": the place
 spoken of; command is the name that copy uses for this CLI and
-command_in_use the one it is run by (aveline skill --help). It is plain data: tell is a sentence for the person, and install
+command_in_use the one it is run by (aveline skill --help);
+command_problem, when present, says the program's own name could not
+be used as the command's name, so the text may name another program. It is plain data: tell is a sentence for the person, and install
 the command a person could run. Installing
 writes into their repository or their own Claude folder, so do not run
 it unless they ask. Nothing is written, and whoami never fails for it.
@@ -187,7 +189,7 @@ func (a *app) printWhoami(raw []byte, source string) error {
 		m["pointer"] = a.resolved.Pointer
 	}
 	m["cli"] = map[string]any{"version": a.version}
-	name, _, _ := a.command("", false)
+	name, _, problem, _ := a.command("", false)
 	if advice, wanted := skillWanted(a.cwd, name); wanted {
 		f := advice.found
 		skill := map[string]any{
@@ -199,6 +201,21 @@ func (a *app) printWhoami(raw []byte, source string) error {
 		}
 		if f.Command != "" {
 			skill["command"], skill["command_in_use"] = f.Command, name
+		}
+		m["skill"] = skill
+	}
+	if problem != "" {
+		// The name could not be known: said for the person, whatever
+		// else is said of the skill, and never a failure.
+		skill, _ := m["skill"].(map[string]any)
+		if skill == nil {
+			skill = map[string]any{"version": skillVersion}
+		}
+		skill["command_problem"] = problem
+		if tell, _ := skill["tell"].(string); tell != "" {
+			skill["tell"] = problem + " " + tell
+		} else {
+			skill["tell"] = problem + " Tell the person."
 		}
 		m["skill"] = skill
 	}

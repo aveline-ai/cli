@@ -147,7 +147,22 @@ removed: a wrapper named `aveline2` that starts `aveline2-bin` is
 `aveline2`), else `aveline`. A wrapper whose binary has some other name
 should `export AVELINE_COMMAND=<the name people type>`. A name is
 lower-case letters, digits and hyphens, 31 characters at most; anything
-else is refused, so a name can never carry text into the file. A file
+else is refused, so a name can never carry text into the file. Two more
+kinds of name are refused: another program's (`sh`, `sudo`, `git`,
+`curl`, `python` and the like: a skill must never tell an agent to run
+one as this tool) and a word the text itself uses where a command
+stands (`run`, `doc`, `a`: a copy written for it could not be read
+back). When the program's own name cannot be used (`Aveline_V2`,
+`aveline2.exe-bin`) and no name is given, the CLI does not quietly say
+`aveline`: `skill install` and `skill print` refuse and name `--as` and
+`$AVELINE_COMMAND`, and `skill status` and `whoami` say so
+(`command_problem`, `tell`) without failing.
+
+Run by another name, the CLI's own words follow: every command's help,
+its usage line, its examples and what it says when it refuses name the
+command as it is run (`aveline2 --help` says `aveline2 whoami`,
+`Usage: aveline2 [command]`). A server's own error envelope is passed
+on as it came. A file
 for `aveline` is exactly as before; a file for another name states it
 (`metadata.command`), and the CLI vouches for it the same way: it must
 be, to the byte, this CLI's text rendered for the name it declares. Such
@@ -163,9 +178,17 @@ and leave the project's as it is.
 has a `.aveline` file. `aveline skill install --profile NAME` (a saved
 profile, named on the command line: never `$AVELINE_PROFILE`, never the
 default) also writes one at the repository's root when none is there,
-holding only `profile = "NAME"`: never a key, never an address. One that
-is there is never changed, whatever it names; the answer says what it
-names. The answer's `pointer` is `written`, `kept` or `none`, and with
+holding only `profile = "NAME"`: never a key, never an address. The
+answer's `tell` then says what that changes: every later command in the
+project uses that profile's workspace; the name is a profile saved on
+this computer, so a committed file needs a profile of that name on
+other computers; and which `.aveline` in a folder above it now stands in
+place of, if any. One that is there is never changed, whatever it
+names; the answer says what it names. `--profile` goes with a project's
+install only (with `--user` or `--dir` it is refused). A `.aveline` that
+holds a key anywhere, or a name or password in its address, is refused
+by every command without repeating any of its text; one that is not
+TOML is named by its line number only. The answer's `pointer` is `written`, `kept` or `none`, and with
 `none` its `tell` says that the skill will load only when the person
 says the project uses Aveline, and how to add the file. `skill status`
 reports the `.aveline` a run here would use (`pointer`).
