@@ -43,16 +43,18 @@ func (a *app) skillsCmd() *cobra.Command {
 		Use:   "skills (--q TEXT [--thread T] | get NAME | status | sync)",
 		Short: "Search or read the workspace's skills (--q, get); the deployer compares and sends them (status, sync).",
 		Long: `With --q: the workspace's skills that match it, best first, twenty at
-most: {ok, note, skills: [{name, description, commit, matched_in, every,
-name_parts, description_parts, snippets}], matched}. A skill's name is
-searched as a doc's title, what it is for (description) as a summary, its
-SKILL.md as a body, ranked as the Skills page's own search ranks them.
-matched_in is of name, description, body; the parts alternate plain and
-matched words; snippets are a heading and the words around the match;
-commit is the sync that last wrote the skill. matched is "all", or "any"
-when no skill holds every word: leads, not answers. An answer that went
-badly may say what to try next (hint). Read a found skill with ` + "`aveline\nskills get NAME`" + `. Any agent of the workspace may search and read, a
-builder as the deployer. ` + guideHelp + `
+most: {ok, note, skills: [{name, description, commit, at_ms, matched_in,
+every, name_parts, description_parts, snippets}], matched}. A skill's
+name is searched as a doc's title, what it is for (description) as a
+summary, its SKILL.md as a body, ranked as the Skills page's own search
+ranks them. matched_in is of name, description, body; the parts
+alternate plain and matched words; snippets are a heading and the words
+around the match; commit is the sync that last wrote the skill, at_ms
+when. matched is "all", or "any" when no skill holds every word: leads,
+not answers. An answer that went badly may say what to try next (hint).
+Read a found skill with ` + "`aveline skills get NAME`" + `. Any agent of the
+workspace may search and read, a builder as the deployer.
+` + guideHelp + `
 
 ` + skillsFound + `
 
