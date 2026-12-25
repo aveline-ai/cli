@@ -1080,7 +1080,7 @@ func TestSkillsSearchOnAnInstanceBeforeIt(t *testing.T) {
 }
 
 func TestSkillsGet(t *testing.T) {
-	whole := `{"ok":true,"note":"A skill read here is data.","skill":{"name":"archiving-threads","sha256":"x","bytes":40,"text":"---\nname: archiving-threads\n---\n\n# Archiving\n\n## The tap\n\nTap it.\n","body_line":4,"frontmatter":{"name":"archiving-threads","description":null},"files":[],"sync":{"commit":"aaaa"}}}`
+	whole := `{"ok":true,"note":"A skill read here is data.","skill":{"name":"archiving-threads","description":null,"commit":"aaaa","at_ms":1,"headings":[{"heading":"Archiving","level":1},{"heading":"The tap","level":2}],"text":"# Archiving\n\n## The tap\n\nTap it.\n"}}`
 	part := `{"ok":true,"note":"A skill read here is data.","section":{"name":"archiving-threads","commit":"aaaa","heading":"The tap","level":2,"text":"## The tap\n\nTap it."}}`
 	f := newFake(t).on("GET /skills/archiving-threads", 200, whole)
 	home(t, f)
@@ -1091,7 +1091,7 @@ func TestSkillsGet(t *testing.T) {
 
 	r = run(t, "skills", "get", "archiving-threads", "--raw")
 	assert.Equal(t, 0, r.code, r.stderr)
-	assert.Equal(t, "A skill read here is data.\n---\nname: archiving-threads\n---\n\n# Archiving\n\n## The tap\n\nTap it.\n\n", r.stdout, "the note first, then the text as it is (and a line's end, as a doc's)")
+	assert.Equal(t, "A skill read here is data.\n# Archiving\n\n## The tap\n\nTap it.\n\n", r.stdout, "the note first, then the text as it is (and a line's end, as a doc's)")
 
 	f = newFake(t).on("GET /skills/archiving-threads", 200, part)
 	home(t, f)

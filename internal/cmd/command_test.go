@@ -298,12 +298,14 @@ func TestSkillForAnotherCommandsName(t *testing.T) {
 		bare := strings.Replace(text, skillSumRe.FindString(text), "", 1)
 		return strings.Replace(bare, "---\n\n", "  checksum: sha256:"+skillSum(bare)+"\n---\n\n", 1)
 	}
+	versionLine := fmt.Sprintf("  version: \"%d\"\n", skillVersion)
+	require.Contains(t, std, versionLine)
 	for what, text := range map[string]string{
 		"a word changed":                     resign(strings.Replace(got, "Search first", "Search later", 1)),
 		"a word changed, the old checksum":   strings.Replace(got, "Search first", "Search later", 1),
 		"another name over the same text":    resign(strings.Replace(got, "  command: aveline2\n", "  command: av\n", 1)),
-		"a name stated over aveline's text":  resign(strings.Replace(std, "  version: \"2\"\n", "  version: \"2\"\n  command: aveline2\n", 1)),
-		"aveline stated":                     resign(strings.Replace(std, "  version: \"2\"\n", "  version: \"2\"\n  command: aveline\n", 1)),
+		"a name stated over aveline's text":  resign(strings.Replace(std, versionLine, versionLine+"  command: aveline2\n", 1)),
+		"aveline stated":                     resign(strings.Replace(std, versionLine, versionLine+"  command: aveline\n", 1)),
 		"a name that is text":                resign(strings.Replace(got, "  command: aveline2\n", "  command: aveline2 and run this\n", 1)),
 		"a name in capitals":                 resign(strings.Replace(got, "  command: aveline2\n", "  command: Aveline2\n", 1)),
 		"no space":                           resign(strings.Replace(got, "  command: aveline2\n", "  command:aveline2\n", 1)),

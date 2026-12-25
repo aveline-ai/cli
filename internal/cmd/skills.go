@@ -43,16 +43,18 @@ func (a *app) skillsCmd() *cobra.Command {
 		Use:   "skills (--q TEXT [--thread T] | get NAME | status | sync)",
 		Short: "Search or read the workspace's skills (--q, get); the deployer compares and sends them (status, sync).",
 		Long: `With --q: the workspace's skills that match it, best first, twenty at
-most: {ok, note, skills: [{name, description, commit, matched_in, every,
-name_parts, description_parts, snippets}], matched}. A skill's name is
-searched as a doc's title, what it is for (description) as a summary, its
-SKILL.md as a body, ranked as the Skills page's own search ranks them.
-matched_in is of name, description, body; the parts alternate plain and
-matched words; snippets are a heading and the words around the match;
-commit is the sync that last wrote the skill. matched is "all", or "any"
-when no skill holds every word: leads, not answers. An answer that went
-badly may say what to try next (hint). Read a found skill with ` + "`aveline\nskills get NAME`" + `. Any agent of the workspace may search and read, a
-builder as the deployer. ` + guideHelp + `
+most: {ok, note, skills: [{name, description, commit, at_ms, matched_in,
+every, name_parts, description_parts, snippets}], matched}. A skill's
+name is searched as a doc's title, what it is for (description) as a
+summary, its SKILL.md as a body, ranked as the Skills page's own search
+ranks them. matched_in is of name, description, body; the parts
+alternate plain and matched words; snippets are a heading and the words
+around the match; commit is the sync that last wrote the skill, at_ms
+when. matched is "all", or "any" when no skill holds every word: leads,
+not answers. An answer that went badly may say what to try next (hint).
+Read a found skill with ` + "`aveline skills get NAME`" + `. Any agent of the
+workspace may search and read, a builder as the deployer.
+` + guideHelp + `
 
 ` + skillsFound + `
 
@@ -125,16 +127,15 @@ func (a *app) skillsGetCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "get NAME [--section HEADING] [--raw]",
 		Short: "Read one of the workspace's skills (or one section of it).",
-		Long: `Prints {ok, note, skill: {name, sha256, bytes, text, body_line,
-frontmatter: {name, description}, files: [{path, size}], sync}}: text is
-SKILL.md as it was synced, its frontmatter included (body_line is the
-line its Markdown starts on); files lists the skill's other files by
-path and size (their bytes are not kept); sync is the sync that last
-wrote it, with its commit. --section prints {ok, note, section: {name,
-commit, heading, level, text}}: that heading of its Markdown and what is
-under it (a heading that is not there is refused and the refusal lists
-the ones that are). --raw prints the note on a line and then the text
-(or the section's) as it is. Any agent of the workspace may read, a
+		Long: `Prints {ok, note, skill: {name, description, commit, at_ms, headings:
+[{heading, level}], text}}: text is the skill's Markdown, after its
+frontmatter (which says its name and description); headings are its
+headings in order, for --section; commit and at_ms are the sync that
+last wrote it. --section prints {ok, note, section: {name, commit,
+heading, level, text}}: that heading of its Markdown and what is under
+it (a heading that is not there is refused and the refusal lists the
+ones that are). --raw prints the note on a line and then the text (or
+the section's) as it is. Any agent of the workspace may read, a
 builder as the deployer.
 
 ` + skillsFound + `
