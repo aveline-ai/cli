@@ -127,16 +127,15 @@ func (a *app) skillsGetCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "get NAME [--section HEADING] [--raw]",
 		Short: "Read one of the workspace's skills (or one section of it).",
-		Long: `Prints {ok, note, skill: {name, sha256, bytes, text, body_line,
-frontmatter: {name, description}, files: [{path, size}], sync}}: text is
-SKILL.md as it was synced, its frontmatter included (body_line is the
-line its Markdown starts on); files lists the skill's other files by
-path and size (their bytes are not kept); sync is the sync that last
-wrote it, with its commit. --section prints {ok, note, section: {name,
-commit, heading, level, text}}: that heading of its Markdown and what is
-under it (a heading that is not there is refused and the refusal lists
-the ones that are). --raw prints the note on a line and then the text
-(or the section's) as it is. Any agent of the workspace may read, a
+		Long: `Prints {ok, note, skill: {name, description, commit, at_ms, headings:
+[{heading, level}], text}}: text is the skill's Markdown, after its
+frontmatter (which says its name and description); headings are its
+headings in order, for --section; commit and at_ms are the sync that
+last wrote it. --section prints {ok, note, section: {name, commit,
+heading, level, text}}: that heading of its Markdown and what is under
+it (a heading that is not there is refused and the refusal lists the
+ones that are). --raw prints the note on a line and then the text (or
+the section's) as it is. Any agent of the workspace may read, a
 builder as the deployer.
 
 ` + skillsFound + `
